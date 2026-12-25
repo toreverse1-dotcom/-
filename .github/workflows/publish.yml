@@ -1,0 +1,53 @@
+name: 发布安装包
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        required: true
+        type: string
+      project:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: dist
+      - name: 校验包并发布到 Releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECT: ${{ inputs.project }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          git log -1 --format=%B > release-notes.md
+          if gh release view "$TAG" --json isDraft --jq '.isDraft' > existing.txt 2>/dev/null; then
+            if grep -qx true existing.txt; then
+              gh release upload "$TAG" dist/* --clobber
+              gh release edit "$TAG" --draft=false
+            else
+              gh release view "$TAG" --json assets --jq '.assets[].name' > existing-assets.txt
+              for asset in dist/*; do
+                grep -Fxq "$(basename "$asset")" existing-assets.txt
+              done
+            fi
+          else
+            gh release create "$TAG" dist/* --verify-tag --title "$PROJECT ${TAG##*-v}" --notes-file release-notes.md
+          fi
+          gh release view "$TAG" --json url,isDraft,assets

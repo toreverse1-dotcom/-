@@ -1,0 +1,47 @@
+name: Codex 连接助手 · 测试与发布
+on:
+  push:
+    branches: [main]
+    paths: ['Codex连接助手/**', 'scripts/**', '.github/workflows/**']
+    tags: ['codex-connection-v*']
+  pull_request:
+    paths: ['Codex连接助手/**', 'scripts/**', '.github/workflows/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 离线测试及编译 Windows 程序
+        shell: pwsh
+        run: ./scripts/build-assistant.ps1 -OutputDirectory build
+      - name: 生成分享包与校验文件
+        shell: pwsh
+        run: |
+          $params = @('codex-connection', '--output', 'dist', '--executable', 'build/Codex 连接助手.exe')
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $params += @('--tag', $env:GITHUB_REF_NAME) }
+          python -X utf8 scripts/package.py @params
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codex-connection-package
+          path: dist/*
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/codex-connection-v')
+    needs: build
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      artifact: codex-connection-package
+      project: Codex 连接助手

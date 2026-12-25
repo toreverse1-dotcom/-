@@ -1,0 +1,56 @@
+name: 课伴 · 测试与发布
+on:
+  push:
+    branches: [main]
+    paths: ['课伴/**', 'scripts/**', '.github/workflows/**']
+    tags: ['kuban-v*']
+  pull_request:
+    paths: ['课伴/**', 'scripts/**', '.github/workflows/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: JavaScript 单元测试
+        shell: bash
+        run: node --test 课伴/tests/*.test.mjs
+      - name: Edge 模拟课程集成测试
+        shell: pwsh
+        run: |
+          python -m pip install playwright==1.56.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -X utf8 '课伴/tests/edge_smoke.py'
+      - name: 生成安装包与校验文件
+        shell: pwsh
+        run: |
+          $params = @('kuban', '--output', 'dist')
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $params += @('--tag', $env:GITHUB_REF_NAME) }
+          python -X utf8 scripts/package.py @params
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kuban-package
+          path: dist/*
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/kuban-v')
+    needs: build
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      artifact: kuban-package
+      project: 课伴

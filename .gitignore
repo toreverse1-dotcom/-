@@ -4,3 +4,8 @@
 *.log
 __pycache__/
 node_modules/
+.build/
+build/
+dist/
+03 过程/
+sandbox-*/
