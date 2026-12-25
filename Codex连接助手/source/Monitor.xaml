@@ -1,0 +1,82 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Codex 连接助手 · 2.1" Width="606" SizeToContent="Height" WindowStartupLocation="CenterScreen" ResizeMode="CanMinimize" Background="#F2F5F7" Foreground="#162D39" FontFamily="Microsoft YaHei UI" FontSize="14" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+<Window.Resources>
+ <Style TargetType="Button">
+  <Setter Property="Background" Value="#E3EBEE"/><Setter Property="Foreground" Value="#163D49"/>
+  <Setter Property="FontSize" Value="14"/><Setter Property="Padding" Value="16,10"/><Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+   <Border x:Name="frame" Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+   <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="frame" Property="Opacity" Value="0.82"/></Trigger>
+   <Trigger Property="IsPressed" Value="True"><Setter TargetName="frame" Property="Opacity" Value="0.68"/></Trigger>
+   <Trigger Property="IsEnabled" Value="False"><Setter TargetName="frame" Property="Opacity" Value="0.52"/></Trigger></ControlTemplate.Triggers>
+  </ControlTemplate></Setter.Value></Setter>
+ </Style>
+ <Style x:Key="small" TargetType="TextBlock"><Setter Property="Foreground" Value="#526B77"/><Setter Property="FontSize" Value="13"/></Style>
+ <Style x:Key="measure" TargetType="TextBlock"><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="FontSize" Value="17"/><Setter Property="Margin" Value="0,6,0,0"/></Style>
+</Window.Resources>
+<Border x:Name="Shell" Background="#F2F5F7" Padding="24,20,24,19"><StackPanel x:Name="Root">
+ <DockPanel LastChildFill="False" Margin="1,0,0,15">
+  <TextBlock FontSize="21" FontWeight="Bold" Text="Codex 连接助手" />
+  <TextBlock Name="Line" DockPanel.Dock="Right" Style="{StaticResource small}" Text="NoDrama" MaxWidth="310" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+ </DockPanel>
+ <Border Background="#123946" CornerRadius="12" Padding="21,14,21,14">
+  <StackPanel>
+   <DockPanel LastChildFill="False">
+    <Ellipse Name="Dot" Fill="#92CCFF" Width="11" Height="11" Margin="0,1,10,0"/>
+    <TextBlock Name="Headline" Text="正在检查连接" Foreground="White" FontSize="21" FontWeight="SemiBold"/>
+    <TextBlock Name="Stamp" DockPanel.Dock="Right" Foreground="#C4D8E0" VerticalAlignment="Center" FontSize="13"/>
+   </DockPanel>
+   <TextBlock Name="Advice" Text="先检查 NoDrama，再测试 ChatGPT 公开页面。" TextWrapping="Wrap" Foreground="#E2F1F3" Margin="0,8,0,0" MinHeight="42" LineHeight="21"/>
+   <DockPanel LastChildFill="False" Margin="0,10,0,0">
+    <StackPanel Name="Trend" VerticalAlignment="Center" Orientation="Horizontal"/>
+    <TextBlock Name="Score" Foreground="#D4E9EE" DockPanel.Dock="Right" FontSize="13" Text="等待首轮结果"/>
+   </DockPanel>
+  </StackPanel>
+ </Border>
+ <Border Background="White" CornerRadius="11" Padding="20,13" Margin="0,10,0,0">
+  <StackPanel>
+   <UniformGrid Rows="1" Columns="4">
+    <StackPanel><TextBlock Style="{StaticResource small}" Text="域名解析"/><TextBlock Name="Dns" Style="{StaticResource measure}" Text="—"/></StackPanel>
+    <StackPanel><TextBlock Style="{StaticResource small}" Text="建立连接"/><TextBlock Name="Tcp" Style="{StaticResource measure}" Text="—"/></StackPanel>
+    <StackPanel><TextBlock Style="{StaticResource small}" Text="TLS 握手"/><TextBlock Name="Tls" Style="{StaticResource measure}" Text="—"/></StackPanel>
+    <StackPanel><TextBlock Style="{StaticResource small}" Text="等待响应"/><TextBlock Name="Web" Style="{StaticResource measure}" Text="—"/></StackPanel>
+   </UniformGrid>
+   <Border Height="1" Background="#E2EAED" Margin="0,15,0,13"/>
+   <DockPanel LastChildFill="False"><TextBlock Text="Codex 最近 2 分钟" Style="{StaticResource small}"/><TextBlock DockPanel.Dock="Right" Name="History" Text="正在读取本机计数" FontSize="13"/></DockPanel>
+  </StackPanel>
+ </Border>
+ <Grid Margin="0,10,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <Button Name="Domestic" Content="切回国内网络" Background="#006B64" Foreground="White" FontWeight="SemiBold" ToolTip="停止检测与自动重连，并断开 NoDrama。此选择会保留到下次启动。"/>
+   <Button Name="Restart" Grid.Column="2" Content="重启 NoDrama" ToolTip="退出客户端并重新打开，连接当前节点。"/>
+ </Grid>
+ <Border Background="#E1F0EB" CornerRadius="10" Padding="16,12" Margin="0,10,0,0">
+ <StackPanel>
+  <DockPanel LastChildFill="False">
+   <CheckBox Name="Guard" VerticalContentAlignment="Center" FontSize="15" FontWeight="SemiBold" Foreground="#005E57" Content="无人值守自动重连"/>
+   <TextBlock Name="GuardState" DockPanel.Dock="Right" FontSize="13" Foreground="#006B64" VerticalAlignment="Center" Text="正在准备"/>
+  </DockPanel>
+  <TextBlock Name="GuardNote" TextWrapping="Wrap" FontSize="13" Foreground="#2F5457" Margin="0,6,0,0" LineHeight="19" MinHeight="38" Text="每 40 秒检测一次。连续失败后依次尝试最近使用过的节点，成功后再复测。"/>
+ </StackPanel>
+ </Border>
+ <DockPanel LastChildFill="False" Margin="0,10,0,0">
+  <Button Name="Check" Content="立即复测" Width="113"/>
+  <Button Name="Vpn" Content="打开 NoDrama" Margin="9,0" />
+  <Button Name="Codex" Content="打开 Codex"/>
+  <TextBlock Name="Clock" DockPanel.Dock="Right" Margin="2,0,0,0" Style="{StaticResource small}" VerticalAlignment="Center"/>
+ </DockPanel>
+ <CheckBox Name="Auto" Content="连续两次在 6 秒内收到正常响应后，自动打开 Codex（仅一次）" VerticalContentAlignment="Center" Margin="1,10,0,10" FontSize="13"/>
+ <Border Background="#E6EDEF" Padding="14,10" CornerRadius="9">
+  <DockPanel LastChildFill="False">
+   <StackPanel VerticalAlignment="Center">
+    <TextBlock Name="Mode" Text="模型列表" FontWeight="SemiBold"/>
+    <TextBlock Name="ModeHint" Style="{StaticResource small}" Margin="0,4,0,0" FontSize="12.5"/>
+   </StackPanel>
+   <Button Name="Switch" DockPanel.Dock="Right" Background="White" Content="使用本地列表" VerticalAlignment="Center" Padding="13,8" FontSize="13"/>
+  </DockPanel>
+ </Border>
+ <DockPanel LastChildFill="False" Margin="0,11,0,0">
+  <TextBlock Style="{StaticResource small}" FontSize="12" VerticalAlignment="Center" Text="关窗后留在托盘。国内网络模式会暂停检测和自动重连。"/>
+  <Button Name="Quit" DockPanel.Dock="Right" Background="#F2F5F7" Foreground="#475F67" Content="退出" Padding="6,5" FontSize="13"/>
+  <Button Name="Logs" DockPanel.Dock="Right" Background="#F2F5F7" Foreground="#006B64" Content="查看记录" Padding="9,5" FontSize="13"/>
+ </DockPanel>
+</StackPanel></Border>
+</Window>

@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "课伴 · 连续学习助手",
+  "version": "0.7.1",
+  "description": "自动播放、翻阅课件并跳过已完成章节。支持选择题、多空填空题、卡顿排查和本机报告。",
+  "permissions": ["activeTab", "scripting", "storage", "alarms"],
+  "host_permissions": [
+    "https://*.chaoxing.com/*",
+    "https://*.xueyinonline.com/*", "https://zh.wikipedia.org/*",
+    "https://api.search.brave.com/*", "https://api.openai.com/*"
+  ],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+  "background": {"service_worker": "worker.js", "type": "module"},
+  "action": {"default_title": "课伴", "default_popup": "panel.html"},
+  "content_scripts": [{
+    "matches": ["https://*.chaoxing.com/*", "https://*.xueyinonline.com/*"],
+    "js": ["course.js"], "all_frames": true, "match_about_blank": true,
+    "run_at": "document_end"
+  }]
+}

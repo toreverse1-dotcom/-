@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>课伴 · 连续学习助手</title><link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header><span class="mark" aria-hidden="true">▶</span><h1>课伴</h1><span class="subtitle">连续学习助手</span></header>
+  <main>
+    <section class="session"><h2 id="platform">课程状态</h2><p id="status" role="status">读取中…</p>
+      <div id="counts"></div><button id="start" class="primary">开始无人值守</button><button id="stop" hidden>停止自动操作</button>
+      <button id="snapshot" hidden>保存现场</button>
+      <p id="monitor"></p>
+    </section>
+    <fieldset id="playback" aria-label="播放和翻阅" disabled>
+      <label>视频倍速<select id="speedLimit"></select></label>
+      <label>自动翻阅课件<input type="checkbox" id="autoRead"></label>
+      <label>翻阅速度<select id="readSeconds"></select></label>
+      <small id="playbackHint" role="status"></small>
+    </fieldset>
+    <section class="quizMode">
+      <label for="answerAI">使用 DeepSeek / 智谱答题<input id="answerAI" type="checkbox" disabled></label>
+      <div id="strictRow" hidden><label for="strictReview">双重复核，冲突时暂缓提交<input id="strictReview" type="checkbox"></label></div>
+      <div id="fallbackRow" hidden><label for="randomFallback">无结果先随机补选，复答后提交<input id="randomFallback" type="checkbox" checked></label></div>
+      <small id="answerHint" role="status">读取密钥设置中…</small>
+    </section>
+    <nav><button id="reports">卡顿报告</button><button id="knowledge">故障知识库</button><button id="sports">云运动进度</button></nav>
+    <p class="notice" id="message" role="status"></p>
+    <details id="history"><summary id="historyTitle">运行记录</summary><p id="skipped"></p><ol id="logs"></ol></details>
+    <details><summary>AI 排查与其他设置</summary>
+      <section class="advisor">
+        <label class="row provider">故障分析<select id="provider"><option value="domestic">DeepSeek → 智谱</option><option value="router">OpenRouter</option></select></label>
+        <div id="domestic">
+          <div class="wallet">
+            <div class="row"><h2>今日预估费用</h2><span id="usageCount"></span></div>
+            <strong id="usageMoney"></strong>
+            <progress id="usageBar" max="1" value="0" aria-label="今日预算使用比例"></progress>
+            <small id="budgetHint"></small>
+          </div>
+          <div class="limits">
+            <label>每日上限（元）<input id="dailyLimit" type="number" min="0" max="100" step="0.01" required form="settings" inputmode="decimal"></label>
+            <label>每次故障最多<select id="faultCalls"><option value="0">0 次</option><option value="1">1 次</option><option value="2">2 次</option></select></label>
+          </div>
+          <small>答题、排查和测试共用每日上限。随机题复答时可再请求一次 DeepSeek。任一项为 0 时关闭付费调用。</small>
+          <div class="row keyTitle"><h2>DeepSeek Flash</h2><a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer">获取密钥 ↗</a></div>
+          <input id="deepseekKey" type="password" aria-label="DeepSeek 密钥" placeholder="填写 DeepSeek API 密钥" autocomplete="off">
+          <div class="row keyControls"><button id="test_deepseek" type="button">测试 DeepSeek</button><button type="button" class="erase" id="remove_deepseek" hidden>移除密钥</button></div>
+          <div class="row keyTitle"><h2>智谱 GLM-4.6V-Flash</h2><a href="https://bigmodel.cn/apikey/platform" target="_blank" rel="noreferrer">获取密钥 ↗</a></div>
+          <input id="zhipuKey" type="password" aria-label="智谱密钥" placeholder="填写智谱模型标准 API 密钥" autocomplete="off">
+          <div class="row keyControls"><button id="test_zhipu" type="button">测试智谱</button><button type="button" class="erase" id="remove_zhipu" hidden>移除密钥</button></div>
+          <small class="fee">复制完整的标准 API Key，勿填 Key ID。先保存再测试。DeepSeek 测试计入当日预算，智谱只调用免费版。</small>
+          <label class="check"><input id="questionImages" type="checkbox">允许发送填空题配图</label>
+          <label class="check"><input id="choiceImages" type="checkbox">允许发送选择题和判断题配图</label>
+          <small>按题型单独授权。文字异常时会将当前题干和选项一并排成题图，不截取整页。题图可能含课程资料，DeepSeek 图文请求计入当日预算。</small>
+        </div>
+        <div id="router" hidden>
+          <div class="row"><h2>OpenRouter 免费模型</h2><a href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">获取密钥 ↗</a></div>
+          <input id="routerKey" type="password" placeholder="粘贴 OpenRouter 密钥（选填）" aria-label="OpenRouter 免费模型密钥" autocomplete="off">
+        </div>
+        <small>填写密钥并保存后，所选服务可接收故障类别、进度摘要和可用操作。</small>
+        <label class="check"><input id="shareImage" type="checkbox">允许在线 AI 分析故障截图</label>
+        <small id="visionHint"></small>
+        <div class="row buttons"><button id="testAI" type="button" hidden>测试 AI 连接</button><button type="submit" form="settings" class="primary">保存设置</button></div>
+        <small id="testResult" role="status">连接测试仅使用模拟数据。</small>
+      </section>
+      <form id="settings">
+        <label>多久没进展时排查
+          <select id="threshold"><option value="30">30 秒</option><option value="90">90 秒</option><option value="180">3 分钟</option></select>
+        </label>
+        <label class="check"><input id="screenshots" type="checkbox">报告附上前台课程页截图</label>
+        <small>最近 15 份报告保存在这台电脑上。截图可能包含身份信息，可在导出前遮挡。</small>
+        <label class="check"><input id="skipStuck" type="checkbox">优先继续下一节，未完成的记入待复查</label>
+        <small>内容结束后等任务点同步，满 15 秒仍未确认才保存报告并尝试换节。其他卡顿先尝试恢复。取消勾选后等待完成确认。</small>
+        <hr>
+        <label class="check"><input id="online" type="checkbox">联网搜索题目</label>
+        <small>首页开启 DeepSeek / 智谱答题后，跳过下方的联网搜索和 OpenAI。否则按这里的设置使用中文维基百科或 Brave。</small>
+        <label>Brave Search API 密钥（选填）<input id="brave" type="password" autocomplete="off"></label>
+        <label>OpenAI API 密钥（选填）<input id="ai" type="password" autocomplete="off"></label>
+        <label>OpenAI 模型<input id="model" type="text" autocomplete="off"></label>
+        <small>启用 AI 后会发送题目、选项和相关资料。密钥保存在本机浏览器，费用按服务商账户计。</small>
+        <label class="check"><input id="mute" type="checkbox">有声播放受限时尝试静音播放</label>
+        <label>我的题库（选填）<textarea id="bank" rows="4" spellcheck="false" placeholder="从表格复制「题目」「答案」两列，多选答案用 | 隔开。也支持 JSON。"></textarea></label>
+        <button>保存设置</button>
+      </form>
+    </details>
+    <footer>选择题和填空题核对完成后会尝试提交。填空题无有效答案时留空待复查。</footer>
+  </main>
+  <script type="module" src="panel.js"></script>
+</body></html>
+

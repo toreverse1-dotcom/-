@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>课伴 · 卡顿报告</title>
+  <link rel="stylesheet" href="desk.css">
+</head>
+<body>
+  <header><div class="bar">
+    <strong><span aria-hidden="true">▶</span> 课伴</strong>
+    <nav><a href="#reports">卡顿报告</a><a href="#knowledge">故障知识库</a><a href="#sports">云运动进度</a></nav>
+    <span class="local">本机记录</span>
+  </div></header>
+  <main>
+    <p id="error" role="alert"></p>
+    <section id="reports">
+      <h1>卡顿报告</h1>
+      <p class="intro">保留最近 15 份现场记录。分享前可以遮挡截图中的个人信息，也可以只导出文字。</p>
+      <div class="layout">
+        <aside class="card">
+          <div class="heading"><h2 id="number">最近记录</h2><button id="refresh">刷新</button></div>
+          <div id="list"></div>
+        </aside>
+        <article class="card" id="empty" hidden>
+          <h2>还没有保存的报告</h2>
+          <p>在课伴里启动课程后，进度长时间停滞就会生成报告。你也可以在课程标签页点「保存现场」。</p>
+        </article>
+        <article class="card" id="detail" hidden>
+          <div class="heading"><h2 id="reason"></h2><button class="delete" id="delete">删除这份</button></div>
+          <p id="metadata"></p>
+          <section class="diagnosis" id="diagnosis" hidden>
+            <strong id="analysisSource"></strong>
+            <p id="cause"></p>
+            <div id="advice"></div>
+          </section>
+          <div class="facts" id="facts"></div>
+          <p id="note"></p>
+          <div id="photo" hidden>
+            <canvas id="screen" aria-label="课程现场截图"></canvas>
+            <div class="heading"><small>在图上拖动可遮挡姓名等信息，遮挡只用于本次导出。</small><button id="undo">撤回遮挡</button></div>
+          </div>
+          <div class="actions">
+            <button class="primary" id="export">导出完整报告</button>
+            <button id="textOnly">只导出文字</button>
+            <button id="saveImage">另存截图</button>
+          </div>
+          <h3>运行过程</h3>
+          <ol id="timeline"></ol>
+        </article>
+      </div>
+    </section>
+    <section id="knowledge" hidden>
+      <div class="heading"><h1>故障知识库</h1><button id="refreshStats">刷新统计</button></div>
+      <p class="intro">按网站和故障类型记录。再次卡住时，课伴会优先复用有效的办法。</p>
+      <div id="metrics"></div>
+      <p class="legend">同一节里，操作后进度向前才算恢复。跳到下一节单独计数。旧版记录按升级时保留的次数统计。</p>
+      <div class="heading"><h2>解决办法</h2><button class="delete" id="clearKnowledge">清空知识库</button></div>
+      <div id="solutions"></div>
+    </section>
+    <section id="sports" hidden>
+      <h1>云运动进度</h1>
+      <p class="intro">用手机 App 或学校网页公布的有效记录核对学期目标。这里的修改只更新本机进度表。</p>
+      <div class="layout sports">
+        <article class="card">
+          <h2>本学期</h2>
+          <div id="balance"></div>
+          <p id="deadline"></p><small id="updated"></small>
+          <form id="totals">
+            <div class="pair">
+              <label>有效次数<input id="count" type="number" min="0" max="9999" step="1" placeholder="次"></label>
+              <label>目标次数<input id="goalCount" type="number" min="1" max="9999" step="1" placeholder="次"></label>
+              <label>累计公里<input id="km" type="number" min="0" max="99999" step="0.01" placeholder="公里"></label>
+              <label>目标公里<input id="goalKm" type="number" min="0.01" max="99999" step="0.01" placeholder="公里"></label>
+            </div>
+            <label>学期截止日（可选）<input id="end" type="date"></label>
+            <div class="actions"><button class="primary">保存进度</button><button type="button" id="reset">清除本机记录</button></div>
+          </form>
+          <p role="status" id="saved"></p>
+        </article>
+        <article class="card">
+          <h2>从运动记录中提取</h2>
+          <p>粘贴 App 里的汇总文字，或从运动记录网页打开课伴，再点「读取来源网页」。核对填入的数字后点「保存进度」。</p>
+          <textarea id="sportText" rows="3" placeholder="例如 有效健跑次数 12 次，累计里程 30.5 公里"></textarea>
+          <div class="actions"><button id="parse">提取数字</button><button id="readPage">读取来源网页</button></div>
+          <p id="imported" role="status"></p>
+          <h3>对照手机截图</h3>
+          <p>可选择本机图片，或在此页粘贴截图，边看边录入。图片仅供本次对照，关闭页面后清除。</p>
+          <input type="file" id="file" accept="image/png,image/jpeg,image/webp">
+          <img id="reference" hidden alt="手机运动记录截图">
+        </article>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="desk.js"></script>
+</body></html>
+

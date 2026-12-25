@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Codex 连接助手｜自动重连与恢复说明</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf2f4;color:#193542;font:16px/1.75 "Microsoft YaHei UI",sans-serif}main{width:min(890px,100%);margin:0 auto;padding:34px 42px 48px;background:white}h1{font-size:30px;margin:6px 0 16px;line-height:1.4}h2{font-size:20px;margin:25px 0 8px}p,ol{margin:7px 0}ol{padding-left:1.45em}li+li{margin-top:6px}a,b{color:#006960}header{border-bottom:2px solid #176b68;padding-bottom:17px}small,.fine,footer{color:#526a76;font-size:14px}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:15px}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #dfe7eb;vertical-align:top}th{font-weight:500;color:#446471;background:#eff5f6}td:first-child{white-space:nowrap}aside{background:#edf7f4;padding:12px 17px;border-left:4px solid #0a7969;margin:14px 0}footer{border-top:1px solid #d5e2e7;margin-top:20px;padding-top:12px}code{overflow-wrap:anywhere;font:14px/1.65 Consolas,monospace}@media(max-width:640px){main{padding:19px}h1{font-size:25px}td,th{padding:6px}td:first-child{white-space:normal}}@media print{main{padding:0}body{font-size:11pt}h2{margin-top:14px}a{color:inherit}}
+</style><main>
+<header>
+<small>Windows 版 2.1　 /　 2026 年 12 月 22 日</small>
+<h1>切换国内网络与恢复 VPN</h1>
+<p>打开桌面的 <b>Codex 连接助手</b>，或右键单击系统托盘中的助手图标。两个位置都能切换网络。关窗后助手会留在托盘。</p>
+</header>
+<aside><b>要使用国内网络，请先点“切回国内网络”。</b> 助手会记住这个选择，停止网页检测、换线与自动重启，再断开 NoDrama。即使在重连过程中也能切回。看到“VPN 已断开”后即可使用原来的网络。若显示“尚未确认”，请点“再次断开”或在 NoDrama 内手动断开。</aside>
+<p><b>恢复 VPN</b>　点击“恢复 VPN”，优先连接上次的节点，并重新启用自动重连。助手重启后仍会记住国内网络模式，只有恢复 VPN 时才需要重新授权。</p>
+<p><b>重启 NoDrama</b>　开启自动重连时可手动重启。确认后会先断开隧道，再退出并重新打开 NoDrama，尝试连接当前节点。其他应用的网络也会短暂中断。</p>
+<p><b>仅监测</b>　取消勾选“无人值守自动重连”会保留现有连接，只进行检测。若自动重连仍开启，直接从 NoDrama 断开或退出会被当成故障。</p>
+<h2>断线时会发生什么</h2>
+<table><thead><tr><th>检测结果</th><th>助手的动作</th></tr></thead><tbody>
+<tr><td>连接正常</td><td>约每 40 秒通过 NoDrama 访问一次 ChatGPT 公开网页。持续使用当前节点，不中断健康的会话。</td></tr>
+<tr><td>隧道断开或网页超时</td><td>失败后约 7 秒加测一次。相同线路连续失败 3 次才启动恢复。普通网页检测还会分别记录 DNS、TCP、TLS 和响应耗时。</td></tr>
+<tr><td>网页正常，回答反复重试</td><td>若连续三轮都出现新的 Codex 网络重试记录，跨度至少 55 秒，也会触发恢复。这类切换与上次恢复至少间隔 15 分钟。</td></tr>
+<tr><td>没有本地网关</td><td>等待电脑重新连上网络。遇到 HTTP 错误、证书验证异常或本机检测错误，也会保留现有线路，稍后再测。</td></tr>
+<tr><td>尝试恢复</td><td>优先尝试最近用过且近期成功率较高、响应较快的其他节点。连续两次网页检测正常才确认恢复。两个候选均未恢复时，即使节点没有变化，也会尝试完整退出并重新启动 NoDrama，再连接本轮开始时的节点。可用候选不足两个时会提前执行。多轮失败后重试间隔逐步延长至 15 分钟。</td></tr>
+</tbody></table>
+<p>排序使用本机实测数据，最近约 4 小时的表现权重更高。初始参考包括新加坡 2、伦敦和东京的历史测试。未连接的节点无法在同一个隧道中同步实测，排名只能估计当前可用性。切换会影响整机网络，部分程序可能在隧道断开时使用普通网络。</p>
+<p class="fine">当 NoDrama 仍在释放后台进程时，助手会等待并重试退出。未能确认退出时不会启动第二个实例，也不会把没有实际连过的候选记为失败。国内网络模式下，助手不会更改系统代理、DNS 或其他应用的网络设置。</p><h2>运行条件与授权</h2>
+<ol>
+<li>保持 Windows 已登录、电脑唤醒、助手正在运行。关机或注销后需重新打开助手。要使用自动重连，请按 Windows 提示为本次运行授权。未设置开机自启，也未修改 Windows 休眠或权限策略。</li>
+<li>当前适配 NoDramaVPN 1.2.2.3。恢复时会先调用客户端的断开按钮，确认隧道与配套进程已退出，才关闭客户端。如果它只缩到托盘，助手会结束已断开的客户端进程。随后只更新 NoDrama 已保存的节点编号，重启并调用连接按钮。系统授权仅用于指定版本的 NoDrama。</li>
+<li>保留 NoDrama 的“记住上次连接”选项。若客户端更新、需要登录、弹出确认窗口、无可用节点或系统无法访问交互桌面，自动控制可能暂停。点击“查看记录”查看最近结果。</li>
+<li>恢复网络后由 Codex 自己继续会话。助手不会重发消息或强制重启 Codex。若原任务已终止，需检查已完成的步骤再决定是否继续。</li>
+</ol>
+<h2>本机资料与恢复</h2>
+<p>检测结果与节点统计保存在 <code>%LOCALAPPDATA%\CodexNoDramaMonitor</code>。助手只记录线路、耗时、错误类别和本地计数，不上传日志，不在记录中保存对话或登录凭据。</p>
+<p>保留上一版的模型列表开关。查看新模型时，点“恢复在线刷新”并完全退出、重新打开 Codex。原配置备份在 <code>%USERPROFILE%\.codex\connection-backups</code>。手动恢复时只删除 <code>config.toml</code> 中指向 <code>connection-catalog.json</code> 的 <code>model_catalog_json</code> 一行。</p>
+<footer>公开网页可达不能保证登录、长连接或回答生成始终正常。请参阅 <a href="https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps">OpenAI 网络说明</a> 与 <a href="https://status.openai.com/">服务状态</a>。中国大陆不在 <a href="https://help.openai.com/en/articles/7947663-chatgpt-and-openai-api-supported-countries-and-territories">OpenAI 支持地区</a> 列表内，从未支持地区访问可能导致账号受限或停用。<a href="https://learn.chatgpt.com/docs/config-file/config-reference">模型配置参考</a></footer>
+</main></html>
+

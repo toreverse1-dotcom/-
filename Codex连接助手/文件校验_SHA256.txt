@@ -1,0 +1,6 @@
+﻿Codex 连接助手 v2.1 分享包｜SHA-256 文件校验
+在解压后的文件夹中运行 Get-FileHash -Algorithm SHA256 .\文件名 可核对。
+
+f800ae681dc3c2b20cbb89fe46839caefef60f37a3aad314af1330e58f320a07  Codex 连接助手.exe
+820bd4ad4c63c198fa4805002af25dcfc46fcade5088b2cfb223961d6c66b3af  Codex 断线排查与恢复说明.html
+cfeb139608c3857815e19ccba893d36bfff9de9c94f0e6c8de2c2050d3d7f36d  使用前必读.txt
