@@ -2,6 +2,7 @@ import {instruction,requestModel,testConnection,waitForFreeRetry} from './adviso
 import {maxOutput,reserveAmount,reserve,settle,usageCost} from './budget.js';
 import {readKey} from './keys.js';
 import {checkLinear} from './linear.js';
+import {exactGoal,checkExact} from './exact.js';
 import {permutationAnswer} from './permutations.js';
 import {checkDeterminant,determinantGoal,determinantHint} from './determinants.js';
 
@@ -19,6 +20,7 @@ async function paid(key,prefs,faultId,prompt,choices,image,signal,timeout,task) 
   } catch {return {blocked:true,error:'无法核实预算，停止付费调用'};}
   if (ticket.error) return {...ticket,blocked:true};
   const {usage,...answer}=await requestModel(services.deepseek,key,prompt,choices,image,signal,timeout,task);
+  task?.meter?.(usage);
   const cost=[400,401,402,403,404,413,415,422,429].includes(answer.code)?0:usageCost(usage);
   // If recording fails, the larger pre-charge remains counted.
   try {await settle(ticket,cost);} catch {answer.notice='用量未能更新，保留预留金额';}
@@ -62,7 +64,22 @@ function determinantInstruction(q) {
     'check.rows逐行抄原方阵二维数组。核对左下角、正负号和每行长度，零也要抄。元素用整数或字符串，指数用^，例如"x+2"。'+
     (q.blanks?'':'check.options按选项顺序抄全部表达式字符串，去掉字母编号，用括号、+ - * ^ 表示运算。');
 }
+function extraGuide(q) {
+  if (q.judge || q.multi) return '';
+  return '仅匹配下述题型时给出check，数据必须来自原题，不能猜测、变换或补数。分数写成"分子/分母"。'+
+    '矩阵为二维数组rows，秩用goal=rank，求逆矩阵第i行第j列用inverseEntry，乘积的单个元素用productEntry并提供右矩阵right，i,j从1起。'+
+    '按变量顺序求唯一解用rationalSystem，rows为增广矩阵。组合数用choose及n,k，二项分布恰好k次成功用binomial及n,k,p。'+
+    '算术平均数用mean，方差用variance，提供data数组，另给分母是n时ddof=0、n-1时ddof=1。'+
+    '多项式在x处一阶导数用derivativeAt及x，定积分用integral及下限a、上限b，coeffs按常数项到最高次排列含零。'+
+    (q.blanks?'':'仅当全部选项是数值时使用这些类型，并按原顺序给出options。');
+}
 function verified(out,q,answer,strict) {
+  if (exactGoal(out.check?.goal)) {
+    const result=checkExact(q,out.check);
+    if (!result) return null;
+    return {...result.answer,check:JSON.stringify(result.answer)===JSON.stringify(answer)?'精确验算相符':'已按精确验算修正',
+      ...(strict?{reading:JSON.stringify(result.reading)}:{})};
+  }
   if (determinantGoal(out.check?.goal)) {
     const det=checkDeterminant(q,out.check);
     if (!det) return null;
@@ -73,11 +90,17 @@ function verified(out,q,answer,strict) {
   if (strict && determinantHint(q) && !q.judge && !q.multi &&
       (/取[正负]号|的系数/.test(q.stem) || /行列式\s*(?:[Dd]\d*\s*=)?\s*\[图\d+\]\s*=/.test(q.stem))) return null;
   const perm=q.hasPictures && out.check && (q.visual || /排列|逆序数/.test(q.stem)) && permutationAnswer(q,out.check);
-  if (perm) return {...perm,check:JSON.stringify(perm)===JSON.stringify(answer)?'排列验算相符':'已按排列验算修正'};
+  if (perm) {
+    const {goal,seq,order,options}=out.check;
+    return {...perm,check:JSON.stringify(perm)===JSON.stringify(answer)?'排列验算相符':'已按排列验算修正',
+      ...(strict?{reading:JSON.stringify({goal,seq,order,options})}:{})};
+  }
   const result=q.hasPictures && out.check && checkLinear(out.check,q);
   if (!result) return answer;
   const same=JSON.stringify(result)===JSON.stringify(answer);
-  return {...result,check:same?'系数代入相符':'已按识别的系数修正'};
+  const {goal,rows,options}=out.check;
+  return {...result,check:same?'系数代入相符':'已按识别的系数修正',
+    ...(strict?{reading:JSON.stringify({goal,rows,options})}:{})};
 }
 export function parseAnswers(raw,q,strict=false) {
   if (typeof raw!=='string' || raw.length>4096) return null;
@@ -115,15 +138,20 @@ export async function answerQuestion(q,prefs,signal,read=readKey) {
   if (image && q.sequences) data.题干可读数字串=q.sequences;
   const prompt=JSON.stringify(data);
   const strict=prefs.strictReview===true;
+  const precision=strict && prefs.arbitrate;
   const guide=(q.blanks?fillInstruction:questionInstruction)+
-    (image?imageInstruction(q):'')+determinantInstruction(q);
-  const deadline=Date.now()+(strict?210000:q.recheck?45000:19000);
+    (image?imageInstruction(q):'')+determinantInstruction(q)+(strict?extraGuide(q):'');
+  const deadline=Date.now()+(precision?330000:strict?210000:q.recheck?45000:19000);
   const notes=[];
   // Each pass starts a fresh conversation. Never include a previous model's
   // output in the request, in storage, or in failure logs.
-  const names=['deepseek','zhipu'].filter(name=>prefs.credentials?.[name]);
-  let first;
-  for (const name of names) {
+  const names=(image && prefs.visionFirst?['zhipu','deepseek']:['deepseek','zhipu']).filter(name=>prefs.credentials?.[name]);
+  let first,disputed,firstProvider;
+  const same=(a,b)=>a.reading===b.reading && JSON.stringify(a.values||a.indices)===JSON.stringify(b.values||b.indices);
+  const conflict=()=>({indices:[],kind:'待复查',review:true,conflict:true,source:notes.join(' → ')+' · '+
+    (first.reading!==disputed.reading?(determinantHint(q) || /行列式/.test(first.check||'')?'行列式':'题面')+'转写不一致':'两次答案不一致')});
+  for (let pass=0;pass<names.length;pass++) {
+    const name=names[pass];
     if (signal?.aborted || deadline-Date.now()<200) break;
     if (strict && notes.length && prefs.stillCurrent && !await prefs.stillCurrent())
       return {indices:[],review:true,kind:'待复查',source:'复核前题目已变化，未继续调用'};
@@ -133,43 +161,61 @@ export async function answerQuestion(q,prefs,signal,read=readKey) {
     try {key=await read(name,box);}
     catch {notes.push(label+' 密钥读取失败，请重新填写');continue;}
     if (!key || signal?.aborted) continue;
-    if (name==='zhipu' && q.recheck && await waitForFreeRetry(deadline,signal))
+    if (name==='zhipu' && (q.recheck || q.retrying || strict && first) && await waitForFreeRetry(deadline,signal))
       notes.push('智谱限流结束后复答');
     if (signal?.aborted) break;
     const deep=strict && name==='deepseek';
-    const task={instruction:guide+(strict?(first?
+    const layout=!!(first && image && q.layoutPicture && !disputed);
+    let tokens;
+    const task={instruction:(layout?guide.replace(imageInstruction(q),imageInstruction({...q,visual:true}))+
+      '本次图片按题干和选项原顺序排版。文字中的[图n]按出现顺序在图内对应。':guide)+(strict?(disputed?
+      '重新独立抄录原数据。先确定所求目标和正误问法，再以另一种方法验算。不清楚时留空。':first?
       '独立复核。重新逐项读取原题，核对问法与空序，使用代入、反例或另一种算法验证后再给结论。':
       '逐项读取并核对题面，注意正误、符号与空序。计算后检验答案。'):''),
-      output:strict?(deep?4096:1024):image || determinantHint(q)?768:maxOutput,deep,
+      output:strict?(deep?(precision?8192:4096):2048):image || determinantHint(q)?768:maxOutput,deep,
+      meter:usage=>{tokens=usage;},
       parse:raw=>parseAnswers(raw,q,strict),
       invalid:strict?'答案格式或验算数据不完整':q.blanks?'没有返回与空数匹配的答案':undefined};
-    const perRequest=strict?(deep?90000:27000):q.recheck?28000:(name==='deepseek' && prefs.credentials.zhipu?11000:17000);
+    const perRequest=strict?(deep?(precision?105000:90000):27000):q.recheck?28000:(name==='deepseek' && prefs.credentials.zhipu?11000:17000);
     const timeout=Math.min(perRequest,deadline-Date.now());
     if (timeout<100) break;
+    const picture=layout?q.layoutPicture:image,started=Date.now();
     const result=name==='deepseek'?
-      await paid(key,prefs,null,prompt,null,image,signal,timeout,task):
-      await requestModel(services.zhipu,key,prompt,null,image,signal,timeout,task);
+      await paid(key,prefs,null,prompt,null,picture,signal,timeout,task):
+      await requestModel(services.zhipu,key,prompt,null,picture,signal,timeout,task);
+    tokens ||= result.usage;
+    prefs.recordAttempt?.({name,ms:Date.now()-started,layout:layout || !!q.visual,
+      input:tokens?.prompt_tokens,output:tokens?.completion_tokens,checked:!!result.check,
+      outcome:result.blocked?'budget':result.code===429?'busy':result.error?'failed':'valid'});
     if (signal?.aborted) break;
     if (!result.indices && !result.values) {notes.push(label+' '+result.error);continue;}
     notes.push(label+(result.notice?'（'+result.notice+'）':''));
     if (strict && !first) {
-      first=result;
+      first=result;firstProvider=name;
       // Try the other configured provider next. If unavailable, allow one
       // second reading by the first service, with its own budget reservation.
       names.push(name);
       continue;
     }
-    if (first) {
-      const problem=first.reading!==result.reading?'行列式转写不一致':
-        JSON.stringify(first.values||first.indices)!==JSON.stringify(result.values||result.indices)?'两次答案不一致':'';
-      if (problem) return {indices:[],kind:'待复查',review:true,conflict:true,source:notes.join(' → ')+' · '+problem};
+    if (disputed) {
+      // Agreement on a bare answer is insufficient to override a disagreement.
+      if (!result.reading || !result.check) return conflict();
+      first=[first,disputed].find(other=>other.check && same(other,result)) || first;
+      if (!same(first,result)) return conflict();
+    } else if (first && !same(first,result)) {
+      disputed=result;
+      if (!precision) return conflict();
+      names.length=pass+1;
+      names.push(firstProvider==='deepseek' || name==='deepseek'?'deepseek':'zhipu');
+      continue;
     }
     const check=[first?.check,result.check].find(v=>v?.includes('修正')) || result.check || first?.check;
-    const source=[notes.join(' → '),strict?'双重复核一致':'',check].filter(Boolean).join(' · ');
-    const info={source,checked:!!check,...(strict?{reviewed:true}:{})};
+    const source=[notes.join(' → '),disputed?'第三次验算确认':strict?'双重复核一致':'',check].filter(Boolean).join(' · ');
+    const info={source,checked:!!check,...(strict?{reviewed:true}:{}),...(disputed?{arbitrated:true}:{})};
     if (result.values) return {indices:[],values:result.values,kind:'AI 推测填空',...info};
     return {indices:result.indices,kind:'AI 推测',...info};
   }
+  if (disputed) return conflict();
   if (first) notes.push('未取得第二份有效答案');
   return {indices:[],kind:'待复查',source:signal?.aborted?'已取消':notes.join(' → ') || '未配置可用的答题密钥'};
 }

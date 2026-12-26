@@ -1,8 +1,17 @@
 import {answerQuestion} from './providers.js';
 import {permutationAnswer} from './permutations.js';
 import {textDeterminant} from './determinants.js';
+import {textExact} from './exact.js';
 const norm = s => String(s).toLowerCase().replace(/[\s，,。？！?!、：:.；;“”"']/g,'');
 const unresolved=source=>({indices:[],kind:'待复查',source});
+export function answerPolicy(q,p) {
+  if (!p.answerAI || !['quick','balanced','precision'].includes(p.answerMode)) return {...p};
+  const precision=p.answerMode==='precision';
+  const complex=q.blanks || q.hasPictures || q.multi || /行列式|矩阵|方程|排列|概率|积分|导数|求值|计算|不正确|错误的/.test(q.stem);
+  return {...p,randomFallback:p.answerMode==='quick',arbitrate:precision,
+    strictReview:precision || (p.answerMode==='balanced' && !!complex),
+    visionFirst:p.answerMode==='balanced' && !!q.hasPictures};
+}
 // Called only after the configured models have failed on a complete question.
 export function randomSelection(q,source) {
   const pool=q.options.map((_,i)=>i);
@@ -40,9 +49,13 @@ export function parseBank(input) {
   return rows;
 }
 function fromBank(q, rows) {
+  // Punctuation inside numbers and the case of variables can change a result.
+  const identity=v=>v.trim().replace(/\s+/g,' ').replace(/[?？。]$/,'');
+  const opts=q.options.map(identity);
+  if (new Set(opts).size!==opts.length) return null;
   let match;
-  for (const row of rows.filter(r=>norm(r.题目)===norm(q.stem))) {
-    const indices = [...new Set(row.答案.map(s=>q.options.findIndex(o=>norm(o)===norm(s))))].sort((a,b)=>a-b);
+  for (const row of rows.filter(r=>identity(r.题目)===identity(q.stem))) {
+    const indices = [...new Set(row.答案.map(s=>opts.indexOf(identity(s))))].sort((a,b)=>a-b);
     if (indices.includes(-1) || (!q.multi && indices.length!==1)) continue;
     if (match && String(match)!==String(indices)) return null;
     match = indices;
@@ -95,6 +108,8 @@ async function askModel(q,p,evidence,deadline,signal) {
   return {indices,kind:'AI 推测',source:evidence[out.sourceIndex]?.source || '模型推断'};
 }
 function localMath(q) {
+  const exact=textExact(q);
+  if (exact) return {indices:[],...exact,kind:'本机计算',source:'有理数精确验算'};
   const det=textDeterminant(q);
   if (det) return {indices:[],...det,kind:'本机计算',source:'行列式精确计算'};
   const result=permutationAnswer(q);

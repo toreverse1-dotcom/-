@@ -1,6 +1,7 @@
 import {platform} from './platforms.js';
 import {limits,intervals} from './playback.js';
 import {yuan} from './budget.js';
+import {gradeSummary} from './diagnostics.js';
 
 const $ = id=>document.getElementById(id);
 const request = async m=>{
@@ -65,6 +66,21 @@ async function refresh() {
   $('platform').textContent=url?platform(url).name+' · 课程状态':'课程状态';
   $('reports').textContent='卡顿报告（'+reports+'）';
   $('snapshot').hidden=!(run?.active && tab?.id===owner);
+  const page=state?.reviewPage;
+  $('reviewActions').hidden=$('snapshot').hidden || !page?.pendingRows?.length || !state.paperOpen;
+  if (!$('reviewActions').hidden) {
+    $('reviewHelp').textContent='已保护本页。可手填后核对并采纳，全部通过回读后会自动交卷。请勿刷新页面。';
+    for (const [manual,id,rows] of [[false,'retryEmpty',page.retryRows],[true,'acceptManual',page.manualRows]]) {
+      $(id).hidden=!rows.length;
+      $(id).textContent=(manual?'采纳手填并继续':'重试空题')+'（第 '+rows.join('、')+' 题）';
+      $(id).onclick=async()=>{
+        try {
+          await request({type:'reviewRows',key:page.key,rows,manual,revision:page.revision,tab:tab.id});
+          $('message').textContent='已请求重新核对当前题目';
+        } catch(e) {tell(e);}
+      };
+    }
+  }
   const watch=state?.watch;
   const recent=watch?.trail?.at(-1);
   if (run?.active && recent?.part) {
@@ -100,6 +116,7 @@ async function refresh() {
     (c.checked?'　经本机计算 '+c.checked+' 题':'')+
     (c.reviewed?'　双重复核 '+c.reviewed+' 题':'')+
     (c.rechecked?'　已复答 '+c.rechecked+' 题':'')+(c.review?'　待复查 '+c.review+' 题':''):'打开课程播放页，然后开始学习。';
+  if (state?.grades?.length) $('counts').textContent+='　'+gradeSummary(state.grades).join(' · ');
   $('historyTitle').textContent='运行记录'+(state?.skipped?.length?' · 待复查 '+state.skipped.length+' 项':'');
   $('stop').hidden=!run?.active;$('start').hidden=!!run?.active && tab?.id===owner;
   $('start').disabled=!origin || starting;
@@ -158,25 +175,33 @@ function renderAnswerMode() {
   const route=paid?(p.hasZhipu?'DeepSeek → 智谱':'DeepSeek'):'智谱免费模型';
   $('answerAI').disabled=!available;
   $('answerAI').checked=!!(available && p.answerAI);
-  $('strictRow').hidden=!$('answerAI').checked;
+  const mode=p.answerMode || 'custom';
+  $('answerMode').value=mode;
+  $('modeRow').hidden=!$('answerAI').checked;
+  $('answerMode').disabled=false;
+  $('strictRow').hidden=!$('answerAI').checked || mode!=='custom';
   $('strictReview').checked=!!p.strictReview;
   $('strictReview').disabled=false;
-  $('fallbackRow').hidden=!$('answerAI').checked || p.strictReview;
+  $('fallbackRow').hidden=!$('answerAI').checked || p.strictReview || mode!=='custom';
   $('randomFallback').checked=p.randomFallback!==false;
   $('randomFallback').disabled=false;
   $('answerHint').textContent=!available?'先在「AI 排查与其他设置」保存国内模型密钥。':
     !paid && !p.hasZhipu?'没有可用模型。请填写智谱密钥或调高上限。':
-    p.answerAI && p.strictReview?route+' · 分两次独立作答。仅有一家可用时由同一家回答两次。每题最多两次付费请求，沿用每日预算。复核期间不随机补选。':
+    p.answerAI && mode==='precision'?'逐题独立复核。发生冲突时再验算一次，仅采纳能在本机复算且两份数据一致的结果。不会随机补选。':
+    p.answerAI && mode==='balanced'?'配图、填空、多选和常见数学题独立复核，普通题先答一次。没有把握时留待复查。':
+    p.answerAI && p.strictReview?route+' · 分两次独立作答。仅有一家可用时由同一家回答两次。沿用每日预算。复核期间不随机补选。':
     p.answerAI?route+' · 选择题和填空题共用每日预算。'+(p.randomFallback?'复答仍失败时会提交随机选项。':'无结果时留空待复查。'):
     '开启后发送题干与选项，DeepSeek 按用量扣费。'+(p.randomFallback?'无结果先随机补选，复答后提交。':'无结果时留空待复查。');
 }
-$('answerAI').onchange=$('randomFallback').onchange=$('strictReview').onchange=async()=>{
+$('answerAI').onchange=$('randomFallback').onchange=$('strictReview').onchange=$('answerMode').onchange=async()=>{
   const input=$('answerAI');
-  input.disabled=$('randomFallback').disabled=$('strictReview').disabled=true;
+  input.disabled=$('randomFallback').disabled=$('strictReview').disabled=$('answerMode').disabled=true;
+  const answerMode=$('answerMode').value;
   const randomFallback=$('randomFallback').checked;
   const strictReview=$('strictReview').checked;
   try {
-    await request({type:'answerAI',enabled:input.checked,randomFallback,strictReview});
+    await request({type:'answerAI',enabled:input.checked,randomFallback,strictReview,answerMode});
+    preferences.answerMode=answerMode;
     preferences.answerAI=input.checked;
     preferences.strictReview=strictReview;
     preferences.randomFallback=randomFallback;

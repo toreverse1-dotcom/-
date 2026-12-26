@@ -71,6 +71,9 @@ function facts(record) {
   if (s.entry) rows.push('可见入口　'+s.entry);
   if (s.scan) rows.push('页面检查　'+s.scan);
   if (s.answer) rows.push('最近一次答题　'+s.answer);
+  if (record.paperOpen) rows.push('练习尚未确认提交，已暂停换节');
+  if (record.pendingRows?.length) rows.push('待复查题号　'+record.pendingRows.join('、'));
+  if (record.grades?.length) rows.push(record.grades.join(' · '));
   if (s.quizHint && !s.pendingAnswer && !s.questions && !s.receipt) rows.push('发现测验特征，尚未读到题目');
   if (s.footerPending) rows.push('内容已结束，优先尝试进入下一节');
   if (s.offline) rows.push('浏览器离线');
@@ -141,7 +144,8 @@ function diagnosisLines(record) {
   ].filter(Boolean);
 }
 function plainReport() {
-  return ['课伴 · '+report.reason,$('metadata').textContent,...diagnosisLines(report),...facts(report),report.note,'','运行过程',
+  return ['课伴 · '+report.reason,$('metadata').textContent,...diagnosisLines(report),...facts(report),report.note,
+    ...(report.answerTrace?.length?['','本小节逐题记录（最近 120 次）',...report.answerTrace]:[]),'','运行过程',
     ...report.trail.map(e=>dateTime(e.at)+'  '+actionLine(e)),
     ...(report.recovery||[]).map(e=>dateTime(e.at)+'  '+e.line)].join('\n');
 }
@@ -175,6 +179,13 @@ async function showReport(id) {
   }
   $('metadata').textContent=[report.platform,report.site,dateTime(report.at),'课伴 '+report.version].join('　·　');
   $('facts').replaceChildren(...facts(report).map(line=>element('div',line)));
+  if (report.answerTrace?.length) {
+    const detail=element('details','');
+    detail.style.gridColumn='1 / -1';
+    detail.append(element('summary','展开逐题记录（'+report.answerTrace.length+' 次）'),
+      ...report.answerTrace.map(line=>element('p',line)));
+    $('facts').append(detail);
+  }
   $('note').textContent=report.note;
   $('timeline').replaceChildren(...[...report.trail,...(report.recovery||[])].map(e=>{
     const item=document.createElement('li');

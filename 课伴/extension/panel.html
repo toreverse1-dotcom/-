@@ -10,6 +10,11 @@
     <section class="session"><h2 id="platform">课程状态</h2><p id="status" role="status">读取中…</p>
       <div id="counts"></div><button id="start" class="primary">开始无人值守</button><button id="stop" hidden>停止自动操作</button>
       <button id="snapshot" hidden>保存现场</button>
+      <div id="reviewActions" hidden>
+        <p id="reviewHelp"></p>
+        <button id="retryEmpty" hidden>仅重试空题</button>
+        <button id="acceptManual" hidden>采纳手填并继续</button>
+      </div>
       <p id="monitor"></p>
     </section>
     <fieldset id="playback" aria-label="播放和翻阅" disabled>
@@ -20,6 +25,12 @@
     </fieldset>
     <section class="quizMode">
       <label for="answerAI">使用 DeepSeek / 智谱答题<input id="answerAI" type="checkbox" disabled></label>
+      <label id="modeRow" for="answerMode">答题策略<select id="answerMode">
+        <option value="quick">快速 · 复答后允许随机</option>
+        <option value="balanced">均衡 · 重点题复核</option>
+        <option value="precision">高准确 · 独立验算</option>
+        <option value="custom">自定义</option>
+      </select></label>
       <div id="strictRow" hidden><label for="strictReview">双重复核，冲突时暂缓提交<input id="strictReview" type="checkbox"></label></div>
       <div id="fallbackRow" hidden><label for="randomFallback">无结果先随机补选，复答后提交<input id="randomFallback" type="checkbox" checked></label></div>
       <small id="answerHint" role="status">读取密钥设置中…</small>

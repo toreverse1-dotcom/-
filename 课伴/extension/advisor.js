@@ -127,6 +127,7 @@ const zhipuErrors={
   1313:'账户频率受限，请查看智谱控制台',1314:'企业套餐已失效',1315:'密钥类型不匹配，请使用标准 API Key'
 };
 let zhipuPause;
+export const freeBusyUntil=()=>zhipuPause?.busy?zhipuPause.until:0;
 function zhipuFailure(response,body) {
   const status=response.status,code=String(body?.error?.code || '');
   const known=/^\d{3,6}$/.test(code);

@@ -63,6 +63,22 @@ test('两次答案冲突不投票，不调用第三次，也不按旧设置随�
     assert(!miss.random && !miss.indices.length);
   }
 });
+test('高准确第三次独立验算，必须有两次原数据和复算结果同时相同',async t=>{
+  const rank=rows=>reply([7],{check:{goal:'rank',rows}});
+  const a=[[1,2],[2,4]],b=[[1,2],[2,3]];
+  const {run,requests}=setup(t,[rank(a),rank(b),rank(a),rank(a),rank(b),rank([[2,1],[4,2]]),
+    reply(['B']),reply(['A']),reply(['A'])]);
+  const p={...prefs,dailyCents:100,arbitrate:true,questionImages:true};
+  const matrix={stem:'矩阵的秩 [图1]',hasPictures:true,picture:'numbered',layoutPicture:'layout',blanks:1,options:[]};
+  const result=await run(matrix,p);
+  assert.deepEqual(result.values,['1']);
+  assert(result.arbitrated && result.checked);
+  assert.equal(requests[1].body.messages[1].content[1].image_url.url,'layout');
+  assert.equal(requests[2].body.messages.length,2);
+  assert((await run(matrix,p)).conflict);
+  assert((await run(q,p)).conflict);
+  assert.equal(requests.length,9);
+});
 test('单服务复核两次，多选忽略顺序，每次付费均核对预算',async t=>{
   const {run,requests}=setup(t,[reply(['B','A']),reply(['AB']),reply(['A']),reply(['A'])]);
   const p={...prefs,credentials:{deepseek:'paid'}};

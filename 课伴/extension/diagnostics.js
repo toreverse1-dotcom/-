@@ -16,7 +16,8 @@ const stages = [
   ['确认窗口已更新','确认弹窗刷新'],['确认操作未返回','确认操作结果未知'],['待复查','本题待复查'],
   ['页面未接受','页面未接受选项'], ['已定位练习','复核练习页'],
   ['本页题目','等待整页提交回执'], ['等待网站确认','等待整页提交回执'], ['已尝试作答','等待本题反馈'],
-  ['正在核对本页','核对练习状态'], ['页面报告','练习重试'], ['本页有','存在未识别的题型'],
+  ['正在核对本页','核对练习状态'], ['页面报告','练习重试'], ['等待复查','练习待复查，已暂停换节'],
+  ['正在重试待复查','重新核对待复查题'],['本页有','存在未识别的题型'],
   ['正在返回','返回视频'], ['等待本节','等待任务点完成'], ['等待平台','等待平台确认任务点'],
   ['尚未识别','等待完成标记'], ['正在复核填空','填空回读异常'], ['正在复核','复核换节条件'], ['下一节入口','下一节入口未响应'],
   ['正在等待下一','等待换节入口'], ['本页已核对','已尝试换节'], ['已到','目录末尾'],
@@ -57,6 +58,24 @@ function scanSummary(scan) {
     scan.missingCards?'课程框缺少 '+count(scan.missingCards)+' 个':'',
     scan.missingQuiz?'疑似测验框缺少 '+count(scan.missingQuiz)+' 个':''].filter(Boolean).join(' · ');
 }
+const questionTypes=new Map([['fill','填空'],['single','单选'],['multi','多选'],['judge','判断']]);
+const routes=new Map([['review','独立复核'],['guess','随机'],['deepseek','DeepSeek'],['zhipu','智谱'],['local','本机']]);
+export function gradeSummary(grades=[]) {
+  const valid=grades.filter(g=>questionTypes.has(g.type) && routes.has(g.source) && typeof g.correct==='boolean');
+  if (!valid.length) return [];
+  const rate=rows=>rows.filter(r=>r.correct).length+'/'+rows.length;
+  const group=(key,labels)=>[...labels].flatMap(([code,name])=>{
+    const rows=valid.filter(r=>r[key]===code);
+    return rows.length?[name+' '+rate(rows)]:[];
+  });
+  return ['网站已明确判分的题目 · 答对 '+rate(valid),...group('type',questionTypes),...group('source',routes)];
+}
+function attemptSummary(a) {
+  const outcome=new Map([['valid','有效'],['busy','限流'],['budget','预算拦截'],['failed','无结果']]).get(a.outcome);
+  return [routes.get(a.name),a.layout?'题面图':'',outcome,count(a.ms)+' ms',
+    count(a.input)?'输入 '+count(a.input)+' / 输出 '+count(a.output)+' token':'用量未知',
+    a.checked?'已验算':''].filter(Boolean).join(' ');
+}
 function answerSummary(a) {
   if (!a) return;
   const stage=new Map([['checking','查找答案中'],['answered','核对答案中'],['kept','保留已有填写'],['filled','已写入'],
@@ -64,11 +83,12 @@ function answerSummary(a) {
   const image=new Map([['off','配图未授权'],['ready','已读取配图'],['unused','未读取配图'],['unreadable','题图读取失败']]).get(a.image);
   const reason=new Map([['timeout','请求超时'],['busy','服务繁忙或限流'],['budget','预算或调用上限'],['format','答案格式或空数不符'],
     ['key','密钥或权限问题'],['picture','配图受限'],['network','网络异常'],['empty','模型未给出答案']]).get(a.reason);
-  return ['第 '+count(a.row)+' 题',a.blanks?'填空 '+count(a.blanks)+' 空':'选项题',
+  return ['第 '+count(a.row)+' 题',a.blanks?'填空 '+count(a.blanks)+' 空':questionTypes.get(a.type)||'选项题',
     a.slot?'第 '+count(a.slot)+' 空 · '+blankStatus(a.problem):a.ai?'已配置模型':'模型未启用或未配置',
     a.visual && '题面文字异常',
     a.pictures && image,stage,a.checked && '经过本机计算',a.random && '随机补选',
-    a.reviewed?'双重复核一致':a.conflict?'复核结果冲突':a.strict && a.stage==='empty'?'未通过双重复核':'',reason].filter(Boolean).join(' · ');
+    a.arbitrated?'第三次验算确认':a.reviewed?'双重复核一致':a.conflict?'复核结果冲突':a.strict && a.stage==='empty'?'未通过双重复核':'',
+    a.retry && '复答',a.correct===true?'网站判对':a.correct===false?'网站判错':'',reason].filter(Boolean).join(' · ');
 }
 export function summarize(frames, state) {
   const videos=frames.flatMap(f=>f.videos);
@@ -189,7 +209,11 @@ export function reportFor(run,state,sample,manual,at=Date.now()) {
   return {
     at, version:chrome.runtime.getManifest().version, platform:platform(run.origin).name,
     site:route.hostname, manual, reason:manual?'手动保存现场':reason(sample),
-    seconds:Math.max(0,Math.floor((at-(watch?.since??at))/1000)), sample, trail:watch?.trail || []
+    seconds:Math.max(0,Math.floor((at-(watch?.since??at))/1000)), sample, trail:watch?.trail || [],
+    paperOpen:!!state.paperOpen, pendingRows:(state.reviewPage?.pendingRows||[]).map(count).slice(0,120),
+    grades:gradeSummary(state.grades),
+    answerTrace:(state.answerTrace||[]).slice(-120).map(a=>[answerSummary(a),count(a.ms)+' ms',
+      ...(a.attempts||[]).slice(0,4).map(attemptSummary)].join(' · '))
   };
 }
 

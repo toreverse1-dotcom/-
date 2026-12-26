@@ -31,10 +31,28 @@ export function trackLesson(s,href,main) {
   return changed || !prev?.path;
 }
 
+// The parent can still have a working "next" button while the paper iframe
+// is temporarily absent. Only a receipt for that paper releases the guard.
+export function trackPapers(state,frames) {
+  const held=state.heldPapers ||= {};
+  const submitted=state.submittedSheet;
+  if (submitted?.received && held[submitted.frame]===submitted.key) delete held[submitted.frame];
+  for (const {sheet,doc} of frames) {
+    if (!sheet) continue;
+    if (sheet.receipt) {
+      if (held[doc]===sheet.key || !sheet.count || sheet.resultView) delete held[doc];
+    } else if (sheet.pending || sheet.unreadable || sheet.missing || sheet.hasSubmit ||
+        sheet.nextQuestion || sheet.count && !sheet.ready) held[doc]=sheet.key;
+  }
+  state.paperOpen=!!(state.awaitingSheet || state.submitIntent || Object.keys(held).length);
+  if (!state.paperOpen) state.reviewPage=null;
+  return state.paperOpen;
+}
+
 // An explicit outstanding task wins over a stale check mark in the catalog.
 export function completedLesson(frames,expected=0) {
   const local=frames.some(f=>f.local);
-  if (!frames.some(f=>f.frame===0) || frames.some(f=>f.partial || (!local && f.progress.remaining>0) ||
+  if (!frames.some(f=>f.frame===0) || frames.some(f=>f.partial || (f.sheet && !f.sheet.receipt) || (!local && f.progress.remaining>0) ||
       f.progress.done<f.progress.total || f.login || f.needsUser || f.offline)) return false;
   if (!local && frames.some(f=>f.progress.catalogDone)) return true;
   const total=frames.reduce((n,f)=>n+f.progress.total,0);

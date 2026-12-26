@@ -175,7 +175,8 @@
   const checked=el=>el.matches('input')?el.checked:el.hasAttribute('aria-checked')?el.getAttribute('aria-checked')==='true':
     el.matches(selectedSelector) || !!el.querySelector(selectedSelector);
   const filledRows=new WeakMap();
-  let deferredRows=new WeakMap(),sessionToken;
+  let deferredRows=new WeakMap(),sessionToken,resumeToken;
+  const retryable=new WeakMap(),retried=new WeakMap();
   const editorSelector='.edui-editor-iframeholder iframe,iframe[id^="ueditor_"],iframe.ke-edit-iframe,.blank-input iframe,.fillBlank iframe,.fillblank iframe';
   const blankSelector='input[type="text"],input[type="number"],input:not([type]),textarea,[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"],'+editorSelector;
   // Some worksheets mark the visual copy of an answer aria-hidden. Only use
@@ -447,7 +448,7 @@
     }
     return top<=1800?{chunks,height:top,width}:null;
   }
-  async function formulaImage(q) {
+  async function formulaImage(q,withLayout=false) {
     let list=q.pictures || [];
     if ((!list.length && !q.visual) || list.length>40) return null;
     // A displayed CDN image may not have requested CORS access. Only use it if
@@ -473,12 +474,12 @@
     if (sizes.some(([w,h])=>!w || !h)) return null;
     // Number and wrap short formulas so a sheet with many small inline images stays legible.
     const tiles=[],canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
-    if (q.visual && document.fonts.status==='loading') {
+    if ((q.visual || withLayout) && document.fonts.status==='loading') {
       await Promise.race([document.fonts.ready,new Promise(resolve=>setTimeout(resolve,1600))]);
       if (document.fonts.status==='loading') return null;
     }
-    const layout=q.visual?layoutQuestion(q,ctx,sizes):null;
-    if (q.visual && !layout) return null;
+    const layout=q.visual || withLayout?layoutQuestion(q,ctx,sizes):null;
+    if ((q.visual || withLayout) && !layout) return null;
     let x=0,y=0,row=0,width=layout?.width || 0;
     for (const [w,h] of layout?[]:sizes) {
       const scale=Math.min(sizes.length<=8?2.5:1.5,1210/w,1550/h);
@@ -869,7 +870,7 @@
     return path;
   }
   // Keep full signatures inside the frame. Only the compact revision goes to the worker.
-  let sheetRevision=0,previousRows=[];
+  let sheetRevision=0,previousRows=[],manualRevision=0,lastManual='';
   function sheetKey(rows) {
     const keys=rows.map(row=>row && signature(row));
     if (keys.length!==previousRows.length || keys.some((key,i)=>key!==previousRows[i])) {
@@ -920,7 +921,26 @@
     const leaves=[...leafSet];
     const failures=new Map();
     const rows=leaves.map(el=>readQuestion(el,failures));
-    const receipt=all(document,'[role="status"],.submit-result,.workResult,.result-title,.test-result,.layui-layer-msg,.ant-message-success,[role="alert"]').find(el=>visible(el) && /^(?:作业|练习|测验|试卷|恭喜[，,]?)?(?:已提交|提交成功|交卷成功|作答完成|本次练习已完成)[！!。]?$/.test(text(el)));
+    if (resumeToken) for (const row of rows) {
+      if (!row) continue;
+      const saved=filledRows.get(row.box);
+      if (saved?.token===resumeToken && saved.key===signature(row)) {
+        saved.token=sessionToken;
+        if (saved.retryToken===resumeToken) saved.retryToken=sessionToken;
+      }
+      if (retryable.get(row.box)===resumeToken) retryable.set(row.box,sessionToken);
+    }
+    let receipt=all(document,'[role="status"],.submit-result,.workResult,.result-title,.test-result,.layui-layer-msg,.ant-message-success,[role="alert"]').find(el=>visible(el) && /^(?:作业|练习|测验|试卷|恭喜[，,]?)?(?:已提交|提交成功|交卷成功|作答完成|本次练习已完成)[！!。]?$/.test(text(el)));
+    // A result view may replace the whole editor, including the submit toast.
+    // Never use a previous score next to a still editable attempt.
+    let resultView=false;
+    if (!receipt && leaves.length && rows.every(r=>!r) && leaves.some(box=>/我的答案\s*[:：]/.test(text(box))) &&
+        !leaves.some(box=>all(box,blankSelector+','+optionSelector).some(active)) &&
+        !findButton(document,sheetSubmitPattern)) {
+      receipt=all(document,'.workResult,.mark_score,.result-title,.score,.test-result,span,p,div')
+        .find(el=>el.childElementCount<4 && /^本次成绩\s*[:：]?\s*\d+(?:\.\d+)?\s*分$/.test(clean(el.textContent)) && visible(el));
+      resultView=!!receipt;
+    }
     const sheet=leaves.length>1 || rows[0]?.fields || ((leaves.length || receipt) && !(media || videos()).length &&
       (/work|quiz|exercise|testpaper/i.test(location.pathname) || leaves.some(el=>el.closest('form,.mark_table,.workArea')) || !!findButton(document,nextPattern)));
     if (!sheet && !(leaves.length===1 && !rows[0] && /填空题/.test(text(leaves[0]))))
@@ -955,7 +975,22 @@
     const total=all(document,'[data-question-count],.question-total,.totalNum,.mark_info,.mark_summary,.work-info,.test-info').filter(visible)
       .map(el=>Number(el.getAttribute('data-question-count') || text(el).match(/(?:共\s*|题量\s*[:：]?\s*)(\d+)(?=\s*题|\s|$)/)?.[1])).find(n=>n>0);
     const missing=nextQuestion?0:Math.max(0,(total||0)-rows.length);
-    const pending=rows.filter(deferred).length;
+    const pendingRows=[],retryRows=[],manualRows=[];
+    rows.forEach((row,i)=>{
+      if (!deferred(row)) return;
+      pendingRows.push(i+1);
+      if (filledRows.get(row.box)?.failed) return;
+      const selected=row.choices.filter(c=>checked(c.el)).length;
+      const values=row.fields?.map(fieldText);
+      if (values?values.every(Boolean):selected>0 && (row.multi || selected===1)) manualRows.push(i+1);
+      else if (!selected && !values?.some(Boolean) && retryable.get(row.box)===sessionToken) retryRows.push(i+1);
+    });
+    const pending=pendingRows.length;
+    const manual=JSON.stringify(manualRows.map(n=>{
+      const row=rows[n-1];
+      return [n,row.fields?row.fields.map(fieldText):row.choices.map(c=>checked(c.el))];
+    }));
+    if (lastManual!==manual) {lastManual=manual;manualRevision++;}
     const failed=pending?rows.findIndex(row=>deferred(row) && filledRows.get(row.box)?.failed):-1;
     const syncIssue=failed<0?undefined:{row:failed+1,...filledRows.get(rows[failed].box).failed};
     // Only revisit our own unchanged draft choices, after the first pass.
@@ -970,13 +1005,14 @@
         layout:controlLayout(el,controls,fields),pictures:all(el,'img,canvas').length,fields:fields.length}];
     }).slice(0,8):undefined;
     const complete=!q && !pending && !unreadable && rows.length>0;
-    if (complete && !receipt && !missing && sessionToken) {
-      const retry=rows.findIndex(row=>filledRows.get(row.box)?.retryToken===sessionToken);
+    if (!q && !receipt && !missing && sessionToken) {
+      const retry=rows.findIndex(row=>row && !deferred(row) && filledRows.get(row.box)?.retryToken===sessionToken);
       if (retry>=0) {
         q=rows[retry];q.row=retry;q.recheck=true;
       }
     }
-    return {q,submit,nextQuestion,leaves,receipt,sheet:{count:rows.length,missing,unreadable,issues,pending,syncIssue,
+    return {q,rows,submit,nextQuestion,leaves,receipt,sheet:{count:rows.length,missing,unreadable,issues,pending,syncIssue,
+      pendingRows,retryRows,manualRows,manualRevision,resultView,
       ready:complete && !q,receipt:!!receipt,
       hasSubmit:!!submitControl,submit:submit && id(submit),nextQuestion:nextQuestion && id(nextQuestion),
       key:sheetKey(rows)}};
@@ -1103,10 +1139,15 @@
     return JSON.stringify([q.row??null,key,!!q.recheck,q.fields?.map(el=>!!fieldText(el))]);
   }
   function confirmed(q) {
+    if (q.visual || q.pictures?.length || q.fields) return [];
     const el=all(q.box,'.correct-answer,.right-answer,[data-correct-answer]').find(visible);
     const match=text(el).match(/^(?:正确答案|参考答案)\s*[:：]\s*(.+)$/);
     if (!match) return [];
-    const parts=match[1].split(/[、|；;]/).map(clean);
+    let parts=match[1].split(/[、|；;]/).map(clean);
+    if (/^[A-L](?:[、,， ]*[A-L])*$/.test(match[1]) && !q.choices.some(c=>/^[A-L]$/.test(c.name))) {
+      parts=match[1].match(/[A-L]/g).map(letter=>q.choices[letter.charCodeAt(0)-65]?.name);
+      if (parts.some(x=>!x) || new Set(parts).size!==parts.length) return [];
+    }
     return parts.length && (q.multi || parts.length===1) && parts.every(p=>q.choices.filter(c=>c.name===p).length===1) ? parts : [];
   }
   function resourceRetry() {
@@ -1118,10 +1159,11 @@
       if (button) return button;
     }
   }
-  function snapshot(site,token,checkConfirmation=true) {
+  function snapshot(site,token,checkConfirmation=true,resume) {
     if (token && token!==sessionToken) {
+      resumeToken=resume && resume===sessionToken?resume:null;
       sessionToken=token;
-      deferredRows=new WeakMap();
+      if (!resumeToken) deferredRows=new WeakMap();
     }
     profile=site || {};
     if (!frameVisible()) return null;
@@ -1150,7 +1192,8 @@
         options:q.choices.map((c,i)=>optionText(q,c,i)),multi:q.multi,
         sequences:q.visual?permutationEvidence(q.stem):undefined,
         blanks:q.fields?.length,judge:q.judge || undefined,hasPictures:q.visual || !!q.pictures?.length,complete:!!q.fields?.every(el=>fieldText(el)),
-        row:q.row,repair:q.repair,recheck:!!q.recheck,chosen:q.choices.flatMap((c,i)=>checked(c.el)?[i]:[]),truncated:q.stem.length>1800 || q.choices.some(c=>c.name.length>500),
+        row:q.row,repair:q.repair,recheck:!!q.recheck,retrying:retried.get(q.box)===sessionToken,
+        chosen:q.choices.flatMap((c,i)=>checked(c.el)?[i]:[]),truncated:q.stem.length>1800 || q.choices.some(c=>c.name.length>500),
         confirmed:q.visual?[]:confirmed(q),skip:!!findButton(q.box,/^(?:跳过(?:此题|本题)?|稍后作答)$/)},
     };
   }
@@ -1193,6 +1236,67 @@
     if (!frameVisible()) return false;
     if (action === 'notes') return materials();
     if (needsUser()) return false;
+    if (action==='gradeRows') {
+      const {rows,sheet}=quizPage();
+      if (!rows || sheet.key!==payload.key) return [];
+      return rows.flatMap((row,i)=>{
+        if (!row) return [];
+        const saved=filledRows.get(row.box);
+        if (saved?.token!==token || saved.key!==signature(row)) return [];
+        const published=confirmed(row);
+        const verdict=all(row.box,'.answer-result,.judge-result,[data-answer-result],.mark_result')
+          .filter(visible).map(text).filter(v=>/^(?:回答|作答|答案)(?:正确|错误)$/.test(v));
+        const entry={row:i+1};
+        if (published.length && saved.indices) {
+          entry.correct=published.length===saved.indices.length && saved.indices.every(j=>published.includes(row.choices[j].name));
+          entry.known={题目:row.stem,答案:published,options:JSON.stringify(row.choices.map(c=>c.name).sort())};
+        }
+        if (verdict.length===1) {
+          const correct=verdict[0].endsWith('正确');
+          if (entry.correct!=null && correct!==entry.correct) return [];
+          entry.correct=correct;
+        }
+        return entry.correct==null?[]:[entry];
+      });
+    }
+    const navigationPage=['next','part','defer','reveal'].includes(action)?quizPage():null;
+    if (navigationPage) {
+      const {sheet}=navigationPage;
+      if (sheet && !sheet.receipt && (sheet.pending || sheet.unreadable || sheet.missing ||
+          !sheet.ready || sheet.hasSubmit || sheet.nextQuestion)) return false;
+    }
+    if (action==='reviewRows') {
+      const {rows,q,sheet}=quizPage();
+      if (!sheet || sheet.receipt || sheet.key!==payload.key || q || !sheet.pending) return false;
+      if (payload.manual && sheet.manualRevision!==payload.revision) return false;
+      const targets=payload.manual?sheet.manualRows:payload.automatic?
+        sheet.retryRows.filter(n=>payload.rows.includes(n)):sheet.retryRows;
+      if (!targets.length || JSON.stringify(targets)!==JSON.stringify(payload.rows)) return false;
+      for (const n of targets) {
+        const row=rows[n-1];
+        if (payload.manual) {
+          const value=row.fields?{values:row.fields.map(fieldText),owned:row.fields.map(()=>false),retried:new Set()}:
+            {indices:row.choices.flatMap((c,i)=>checked(c.el)?[i]:[])};
+          filledRows.set(row.box,{key:signature(row),token,...value});
+        }
+        deferredRows.delete(row.box);
+        retryable.delete(row.box);
+        if (!payload.manual) retried.set(row.box,sessionToken);
+      }
+      return true;
+    }
+    if (action==='saveDraft') {
+      const {sheet,leaves,submit}=quizPage();
+      if (sheet?.key!==payload.key || !sheet.pending || sheet.receipt || !submit) return false;
+      const form=submit.closest('form,.workArea,.mark_table');
+      if (!form || !leaves.every(box=>form.contains(box))) return false;
+      const buttons=all(form,'button[type="button"],input[type="button"],a[role="button"]:not([href])').filter(el=>
+        enabledButton(el) && visible(el) && !el.closest(dialogs) && !leaves.some(box=>box.contains(el)) &&
+        /^(暂存答案|保存草稿|暂时保存)$/.test(text(el).replace(/\s/g,'')));
+      if (buttons.length!==1) return false;
+      buttons[0].click();
+      return true;
+    }
     if (action==='sameQuestion') {
       const q=question();
       return !!q && questionKey(q)===payload.key && !q.choices.some(c=>checked(c.el));
@@ -1201,7 +1305,7 @@
       const q=question();
       if (!q || questionKey(q)!==payload.key) return null;
       q.box.scrollIntoView({block:'center',behavior:'instant'});
-      const data=await formulaImage(q);
+      const data=await formulaImage(q,payload.layout);
       const current=data && question();
       return current && questionKey(current)===payload.key?data:null;
     }
@@ -1223,7 +1327,8 @@
           part.count!==payload.count || nav.catalog!==payload.catalog || !navigator.onLine) return false;
       if (!payload.defer) {
         const state=progress(nav);
-        if (state.done!==state.total || question() || (!payload.completed && videos().some(v=>!v.ended))) return false;
+        if (state.done!==state.total || navigationPage.q && !navigationPage.sheet?.receipt ||
+            (!payload.completed && videos().some(v=>!v.ended))) return false;
       }
       part.button.click();
       return true;
@@ -1235,7 +1340,7 @@
       if (!navigator.onLine || !target || nav.chapter!==payload.chapter || nav.catalog!==payload.catalog ||
         location.pathname+location.search!==payload.path || payload.footer &&
         (panes.some(el=>el.scrollTop+el.clientHeight<el.scrollHeight-2) ||
-         videos().some(v=>!v.ended) || question())) return false;
+         videos().some(v=>!v.ended) || navigationPage.q && !navigationPage.sheet?.receipt)) return false;
       target.scrollIntoView({block:'nearest',behavior:'instant'});
       target.click();
       return true;
@@ -1314,9 +1419,7 @@
         return true;
       }
       if (panes.some(el=>el.scrollTop+el.clientHeight<el.scrollHeight-2)) return false;
-      const page=quizPage();
-      if (page.q && !page.sheet?.receipt || (page.sheet && !page.sheet.receipt &&
-        (page.sheet.missing || !page.sheet.ready || page.sheet.hasSubmit || page.sheet.nextQuestion))) return false;
+      if (navigationPage.q && !navigationPage.sheet?.receipt) return false;
       if (nav.next && nav.chapter===payload.chapter && doc===payload.doc && clear) {
         nav.next.scrollIntoView({block:'center'});
         if (action==='next') nav.next.click();
@@ -1351,6 +1454,8 @@
       if (!q || questionKey(q)!==payload.key) return false;
       if (q.row!==undefined) {
         deferredRows.set(q.box,signature(q));
+        if (payload.retryable) retryable.set(q.box,sessionToken);
+        else retryable.delete(q.box);
         q.box.scrollIntoView({block:'center'});
         return 'review';
       }
@@ -1410,7 +1515,7 @@
       return {error:e.name==='SecurityError'?'access':'snapshot',ancestry};
     }
   }
-  globalThis.courseAssistant = {snapshot,inspect,act};
+  globalThis.courseAssistant = {snapshot,inspect,act,documentKey:doc};
   // Reply independently. A single dormant frame must not hold all the other
   // results hostage. A late batch is ignored by the service worker.
   chrome.runtime.onMessage.addListener(msg=>{

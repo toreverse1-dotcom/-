@@ -1,10 +1,10 @@
-import {solve,parseBank} from './answers.js';
+import {solve,parseBank,answerPolicy} from './answers.js';
 import {platform} from './platforms.js';
 import {playbackPrefs} from './playback.js';
-import {trackLesson,readyForFooter,completedLesson} from './progress.js';
+import {trackLesson,trackPapers,readyForFooter,completedLesson} from './progress.js';
 import {observe,summarize,reportFor,capture,questionProblem,blankStatus} from './diagnostics.js';
 import {storeReport,reportKeys,addPhoto,logRecovery,saveDiagnosis} from './archive.js';
-import {causes,testConnection} from './advisor.js';
+import {causes,testConnection,freeBusyUntil} from './advisor.js';
 import {testService} from './providers.js';
 import {sealKey} from './keys.js';
 import {initialLimits,limitsOf,budgetStatus} from './budget.js';
@@ -116,7 +116,7 @@ async function scan(tab,run,state,selection) {
   const read=target=>chrome.scripting.executeScript({target,injectImmediately:true,
     func:(...args)=>globalThis.courseAssistant?globalThis.courseAssistant.inspect(...args):
       (document.body && /^https?:$/.test(location.protocol)?'missing':null),
-    args:[platform(run.origin),run.token,check]});
+    args:[platform(run.origin),run.token,check,run.resume||null]});
   let result=await bounded(read(target),selection?2000:6000);
   // An iframe inserted after startup may be missing the content script. Only
   // attach to the exact permitted document that returned the sentinel.
@@ -138,7 +138,7 @@ async function isolatedScan(tab,run,state,info) {
   const batch=crypto.randomUUID(),rows=new Map(),started=new Map(),finished=new Set();
   probes.set(batch,{tab,rows,started,finished});
   try {
-    const args=[platform(run.origin),run.token,!!(state.sheetReady || state.submitIntent)];
+    const args=[platform(run.origin),run.token,!!(state.sheetReady || state.submitIntent),run.resume||null];
     void chrome.tabs.sendMessage(tab,{type:'probeCourse',batch,args}).catch(()=>{});
     await new Promise(resolve=>setTimeout(resolve,700));
     if (!rows.has(0) && !abandoned.has(run)) {
@@ -284,6 +284,11 @@ async function checkProgress(tab,run,s,frames) {
   const sample=summarize(frames,s);
   const now=Date.now();
   const due=observe(s,sample,now,run.threshold || defaults.threshold);
+  const protectedPage=trackPapers(s,frames);
+  if (protectedPage) {
+    if (s.recovery) {cancelAnalysis(run.token);s.recovery=null;}
+    s.atEnd=false;s.ready=null;
+  }
   if (!s.atEnd) s.endSince=null;
   const fast=s.atEnd && now-s.endSince>=footerGrace && run.skipStuck!==false;
   // The catalog often updates a few seconds after the last visible task.
@@ -312,6 +317,8 @@ async function checkProgress(tab,run,s,frames) {
     s.watch.warning='保存卡顿报告失败，请检查本机存储空间';
     s.watch.retryAt=now+60000;
   }
+  // Keep the diagnostic, never run a navigation/reload policy on unsaved work.
+  if (protectedPage || frames.some(f=>f.partial)) return;
   // A legitimate countdown may outlast the shortest configured stall threshold.
   if (s.submitIntent?.until>now && s.confirmPhase==='disabled') return;
   if (fast || s.recovery || now-s.watch.since>=(run.threshold || defaults.threshold)*1000) {
@@ -553,6 +560,7 @@ function completion(frames,s) {
   return '';
 }
 async function advance(tab,run,s,frames,blocked,completed=false) {
+  if (s.paperOpen) {log(s,'练习还没有提交回执，已暂停换节');return;}
   // A confirmation dialog can temporarily hide the tab strip. Only guard
   // navigation here: reading the paper and checking receipts must still run.
   if (missingPart(s,frames)) {
@@ -624,11 +632,12 @@ function submissionScope(frames,source) {
 }
 function checkReceipt(s,frames,nav,now) {
   const paper=s.submittedSheet;
-  if (!paper || nav.doc!==paper.top) return;
+  if (!paper) return;
   const source=frames.find(f=>f.doc===paper.frame && f.sheet?.key===paper.key);
   // A toast can live outside the form and disappear before the next navigation check.
   if (!paper.received && s.awaitingSheet && now<=paper.until && frames.some(f=>
-      paper.scope.includes(f.doc) && f.receiptId && !paper.prior.includes(f.receiptId))) {
+      (paper.scope.includes(f.doc) || f.frame===paper.frameId && !f.q && f.sheet?.receipt) &&
+      f.receiptId && !paper.prior.includes(f.receiptId))) {
     paper.received=true;
     s.awaitingSheet=false;s.submitIntent=null;s.confirmPhase='received';
     log(s,'已收到本页练习提交回执');
@@ -682,6 +691,66 @@ async function confirmSubmission(tab,run,s,frames,nav,now) {
   if (related.some(f=>f.confirm)) s.confirmPhase='prior';
   return false;
 }
+async function learnAnswers(key,items) {
+  if (!items.length) return;
+  const rows=(await local.get(key))[key] || [];
+  const map=new Map([...rows,...items].map(row=>[JSON.stringify([row.题目,row.options]),row]));
+  await local.set({[key]:[...map.values()].slice(-400)});
+}
+async function readGrades(tab,run,s,frames) {
+  const paper=s.submittedSheet;
+  if (!paper?.received || paper.graded || Date.now()>paper.until) return;
+  const source=frames.find(f=>f.doc===paper.frame && f.sheet?.key===paper.key);
+  if (!source) return;
+  const entries=await act(tab,run,source,'gradeRows',{key:paper.key});
+  if (!Array.isArray(entries)) return;
+  paper.graded=entries.length===source.sheet.count || (paper.polls=(paper.polls||0)+1)>=3;
+  const records=s.grades ||= [];
+  const learned=[];
+  for (const {row,correct,known} of entries) {
+    const trace=s.answerTrace?.findLast(a=>a.sheet===paper.key && a.row===row && a.stage==='filled');
+    if (!trace || trace.correct!=null) continue;
+    trace.correct=correct;
+    records.push({type:trace.type,correct,source:trace.random?'guess':trace.reviewed?'review':
+      trace.attempts.at(-1)?.name || 'local'});
+    if (known) learned.push(known);
+  }
+  s.grades=records.slice(-500);
+  await learnAnswers('learned.'+run.origin,learned);
+}
+async function reviewPending(tab,run,s,frame,now) {
+  const {key,pending,pendingRows,retryRows,manualRows}=frame.sheet;
+  let page=s.reviewPage;
+  if (page?.key!==key) {
+    const delay=s.answerTrace?.some(a=>a.sheet===key && a.reason==='busy')?freeBusyUntil():0;
+    page=s.reviewPage={key,tried:[],after:Math.max(now+15000,Math.min(delay,now+120000))};
+  }
+  Object.assign(page,{pendingRows,retryRows,manualRows,revision:frame.sheet.manualRevision});
+  const cmd=(await session.get('paperAction')).paperAction;
+  const requested=cmd?.token===run.token && cmd.key===key && cmd.until>=now;
+  if (requested) await session.remove('paperAction');
+  const manual=requested && cmd.manual;
+  const retry=retryRows.filter(n=>!page.tried.includes(n));
+  const ready=requested || (retry.length && now>=page.after);
+  if (ready) {
+    const rows=requested?cmd.rows:retry;
+    if (await act(tab,run,frame,'reviewRows',{key,manual,rows,revision:cmd?.revision,automatic:!requested})) {
+      page.tried=[...new Set([...page.tried,...rows])];
+      page.after=now+15000;
+      page.retryRows=[];page.manualRows=[];
+      s.q=null;s.sheetReady=null;
+      s.counts.review=Math.max(0,(s.counts.review||0)-rows.length);
+      log(s,(manual?'已采纳手填，提交前将再回读':'正在重试待复查题')+' · 第 '+rows.join('、')+' 题');
+      return;
+    }
+  }
+  if (!page.draftAttempted) {
+    page.draftAttempted=true;
+    page.draftClicked=!!await act(tab,run,frame,'saveDraft',{key});
+  }
+  log(s,'等待复查 · 本页有 '+pending+' 道题待复查，未自动提交 · 第 '+pendingRows.slice(0,20).join('、')+
+    ' 题 · 已暂停换节'+(retry.length?'，稍后仅重试空题':'')+(page.draftClicked?' · 已请求网站暂存':''));
+}
 async function step(tab,run,s,frames) {
   const now=Date.now();
   s.speed=null;
@@ -690,14 +759,19 @@ async function step(tab,run,s,frames) {
   if (frames.some(f=>f.offline)) { log(s,'浏览器已离线，等待网络恢复');return; }
   const nav=frames.find(f=>f.frame===0);
   if (!nav) { log(s,'等待课程页面加载'); return; }
+  s.topDoc=nav.doc;
   const part=frames.find(f=>f.part)?.part;
   if (trackLesson(s,run.url,{...nav,part})) {
     s.place=(s.lesson.chapter || s.lesson.path)+(part?' · 小节 '+part.index:'');
     s.answerInfo=null;
+    s.heldPapers={};s.reviewPage=null;s.paperOpen=false;s.answerTrace=[];
     s.endSince=null;s.q=null;s.nav=null;s.media=null;s.seen=[];s.retry=null;
     s.ready=null;s.expected=0;s.sheetAction=null;s.sheetReady=null;s.awaitingSheet=false;s.located=null;
     s.speedChecked=null;s.submitIntent=null;s.submittedSheet=null;s.confirmPhase=null;s.revealedIssues=null;
   }
+  checkReceipt(s,frames,nav,now);
+  trackPapers(s,frames);
+  if (!nav.partial) await readGrades(tab,run,s,frames);
   if (nav.partial) {
     // A partial scan must never start a submission or advance a lesson.
     // Only finish the pending confirmation if every original document replied.
@@ -713,12 +787,11 @@ async function step(tab,run,s,frames) {
     s.ready=null;
     log(s,'页面长时间未响应，已读取 '+frames.length+' 个页面，暂缓提交和换节');return;
   }
-  checkReceipt(s,frames,nav,now);
   const blocked=completion(frames,s);
-  if (!s.submitIntent && completedLesson(frames,s.expected)) return advance(tab,run,s,frames,'',true);
+  if (!s.paperOpen && completedLesson(frames,s.expected)) return advance(tab,run,s,frames,'',true);
   if (blocked) s.ready=null;
   if (s.submitIntent && await confirmSubmission(tab,run,s,frames,nav,now)) return;
-  if (s.awaitingSheet && frames.some(f=>f.sheet && !f.sheet.receipt) && !frames.some(f=>f.sheet?.receipt)) {
+  if (s.awaitingSheet && !s.submittedSheet?.received) {
     log(s,'等待网站确认整页练习已提交');
     return;
   }
@@ -730,10 +803,7 @@ async function step(tab,run,s,frames) {
   const review=frames.find(f=>f.q?.confirmed.length && rowKey(s,f)===s.q?.key);
   if (review && !s.q.recorded) {
     const q=review.q,options=JSON.stringify([...q.options].sort());
-    const rows=(await local.get(learnedKey))[learnedKey] || [];
-    const kept=rows.filter(r=>r.题目!==q.stem || r.options!==options);
-    kept.push({题目:q.stem,答案:q.confirmed,options});
-    await local.set({[learnedKey]:kept.slice(-400)});
+    await learnAnswers(learnedKey,[{题目:q.stem,答案:q.confirmed,options}]);
     s.q.recorded=true;log(s,'已记录网站公布的答案 · '+questionLabel(q));
   }
   const feed=frames.find(f=>f.feedback);
@@ -777,7 +847,8 @@ async function step(tab,run,s,frames) {
       await act(tab,run,frame,'moreQuestions');
       log(s,'正在向下查找余下的 '+sheet.missing+' 道题');return;
     }
-    if (sheet.pending) {log(s,'本页有 '+sheet.pending+' 道题待复查，未自动提交');return;}
+    if (sheet.pending) return reviewPending(tab,run,s,frame,now);
+    if (s.reviewPage?.key===sheet.key) s.reviewPage=null;
     const target=sheet.nextQuestion || sheet.submit;
     if (sheet.ready && target) {
       const key=JSON.stringify([sheet.key,target===sheet.submit]);
@@ -790,7 +861,7 @@ async function step(tab,run,s,frames) {
       if (s.sheetAction!==key) {
         s.sheetAction=key;s.awaitingSheet=target===sheet.submit;
         s.confirmPhase=s.awaitingSheet?'waiting':null;
-        const context={frame:frame.doc,top:nav.doc,scope:submissionScope(frames,frame)};
+        const context={frame:frame.doc,frameId:frame.frame,top:nav.doc,scope:submissionScope(frames,frame)};
         s.submittedSheet=s.awaitingSheet?{...context,key:sheet.key,until:now+90000,
           documentIds:frames.filter(f=>context.scope.includes(f.doc)).map(f=>f.documentId),
           prior:frames.map(f=>f.receiptId).filter(Boolean)}:null;
@@ -845,10 +916,12 @@ async function answerRow(tab,run,s,frames,f,learnedKey) {
   const label=questionLabel(q);
   const controller=new AbortController();
   answering.set(run.token,controller);
-  const detail=s.answerInfo={row:(q.row??0)+1,blanks:q.blanks||0,pictures:!!q.hasPictures,visual:!!q.visual,stage:'checking'};
+  const detail=s.answerInfo={row:(q.row??0)+1,blanks:q.blanks||0,pictures:!!q.hasPictures,visual:!!q.visual,stage:'checking',
+    type:q.blanks?'fill':q.multi?'multi':q.judge?'judge':'single',sheet:f.sheet?.key,retry:!!(q.retrying || q.recheck),attempts:[]};
   let a,heartbeat;
   try {
-    const p=await settings();
+    const p=answerPolicy(q,await settings());
+    p.recordAttempt=attempt=>detail.attempts.push(attempt);
     const allowImage=q.blanks?p.questionImages:p.choiceImages;
     detail.ai=!!(p.answerAI && configured(p));
     detail.strict=!!(detail.ai && p.strictReview);
@@ -856,6 +929,9 @@ async function answerRow(tab,run,s,frames,f,learnedKey) {
     detail.image=allowImage?'unused':'off';
     if (q.hasPictures && allowImage && p.answerAI && configured(p) && !q.complete && (q.recheck || !q.chosen?.length)) {
       q.picture=await act(tab,run,f,'formulaImage',{key:q.key});
+      if (q.picture && !q.visual && detail.strict && !controller.signal.aborted) {
+        q.layoutPicture=await act(tab,run,f,'formulaImage',{key:q.key,layout:true});
+      }
       detail.image=q.picture?'ready':'unreadable';
       if (controller.signal.aborted) return;
     }
@@ -886,7 +962,7 @@ async function answerRow(tab,run,s,frames,f,learnedKey) {
       if (detail.strict) {
         // Keep only this question's bounded wait separate from the page watchdog.
         const job=working.get(run.token);
-        if (job?.run===run) job.reviewUntil=Date.now()+220000;
+        if (job?.run===run) job.reviewUntil=Date.now()+(p.arbitrate?340000:220000);
         p.stillCurrent=()=>act(tab,run,f,'sameQuestion',{key:q.key});
         heartbeat=setInterval(async()=>{
           try {
@@ -921,19 +997,30 @@ async function answerRow(tab,run,s,frames,f,learnedKey) {
   detail.checked=a.checked || a.kind==='本机计算';
   detail.reviewed=!!a.reviewed;
   detail.conflict=!!a.conflict;
+  detail.arbitrated=!!a.arbitrated;
+  detail.ms=Date.now()-now;
+  (s.answerTrace ||= []).push(detail);
+  if (s.answerTrace.length>120) s.answerTrace.shift();
   // Only bounded categories may enter reports. Provider text can include
   // question contents, request IDs or details from the user's account.
   detail.reason=[[/超时/,'timeout'],[/限流|繁忙|429/,'busy'],[/密钥|401|403/,'key'],[/预算|上限/,'budget'],
     [/空数|答案格式|未返回有效选项|被截断|重复零占位/,'format'],[/未给出答案|返回内容为空/,'empty'],
     [/未授权|配图|题图/,'picture'],[/网络|连接/,'network']].find(([re])=>re.test(a.source))?.[1];
   const leave=async source=>{
-    const mark=await act(tab,run,f,'leaveQuestion',{key:q.key,canSkip:live.skipStuck!==false});
+    const mark=await act(tab,run,f,'leaveQuestion',{key:q.key,canSkip:live.skipStuck!==false,
+      retryable:detail.ai && detail.stage==='empty' && !q.complete && !q.chosen?.length &&
+        !q.truncated && (!q.hasPictures || detail.image!=='off')});
     if (!mark) {s.q=null;log(s,'题目已变化，未更改选项');return;}
     s.q={key,doc:f.doc,at:Date.now(),unresolved:true};
     s.counts.review=(s.counts.review||0)+1;
     log(s,'待复查 · '+label+' · '+source+(mark==='skipped'?' · 已跳过':''));
   };
   if (q.recheck && !a.review && !a.indices.length) a={indices:q.chosen,keep:true,kind:'保留原选',source:a.source};
+  if (q.retrying && detail.strict && !a.checked && (a.values || a.indices.length) &&
+      s.answerTrace.some(r=>r.sheet===detail.sheet && r.row===detail.row && r.conflict)) {
+    detail.stage='empty';detail.reviewed=false;detail.conflict=true;
+    return leave('此前复核有冲突，复答缺少本机验算依据');
+  }
   if (!a.keep && !a.values && !a.indices.length) return leave(a.source);
   // Persist the attempt before clicking, including across a reload during submission.
   s.q={key,doc:f.doc,at:Date.now()};await save(run.token,s);
@@ -1088,7 +1175,20 @@ async function start(tabId) {
   const prefs=await settings();
   const {threshold,screenshots,skipStuck}=prefs;
   const run={token:crypto.randomUUID(),active:true,url:u.href,origin:u.origin,threshold,screenshots,...playbackPrefs(prefs),skipStuck,courseId:u.searchParams.get('courseId')||u.searchParams.get('courseid')};
-  const s=blankState();log(s,delayed?'页面长时间未响应，已启动后台检查':'已启动，正在识别课程');
+  let s=blankState();
+  if (!delayed && previous && !previous.active && previous.url===u.href && await readOwner()===tabId) {
+    const key=stateKey(previous.token);
+    const prior=(await local.get(key))[key];
+    if (prior?.paperOpen && prior.topDoc) {
+      const top=await bounded(chrome.scripting.executeScript({target:{tabId,frameIds:[0]},
+        func:()=>globalThis.courseAssistant?.documentKey}),2000).catch(()=>[]);
+      if (top[0]?.result===prior.topDoc) {
+        run.resume=previous.token;
+        s=prior;s.q=null;s.sheetReady=null;s.watch=null;s.recovery=null;
+      }
+    }
+  }
+  log(s,run.resume?'已恢复当前练习，正在回读原有答案':delayed?'页面长时间未响应，已启动后台检查':'已启动，正在识别课程');
   observe(s,summarize([],s),Date.now(),threshold);
   await session.set({owner:tabId});await local.set({run,[stateKey(run.token)]:s});
   await chrome.alarms.create(watchdog,{periodInMinutes:0.5});
@@ -1148,6 +1248,18 @@ async function handle(m,sender) {
   return control(()=>configure(m));
 }
 async function configure(m) {
+  if (m.type==='reviewRows') {
+    const run=await readRun();
+    if (!run?.active || await readOwner()!==m.tab) throw Error('请回到正在值守的页面。');
+    const k=stateKey(run.token);
+    const page=(await local.get(k))[k]?.reviewPage;
+    const rows=m.manual?page?.manualRows:page?.retryRows;
+    if (page?.key!==m.key || !rows?.length || JSON.stringify(m.rows)!==JSON.stringify(rows))
+      throw Error('题目已变化，请重新核对。');
+    if (m.manual && m.revision!==page.revision) throw Error('手填内容已变化，请重新核对。');
+    await session.set({paperAction:{key:m.key,token:run.token,manual:!!m.manual,rows,revision:m.revision,until:Date.now()+15000}});
+    return true;
+  }
   if (m.type==='start') return start(m.tab);
   if (m.type==='stop') return stop(await readRun());
   if (m.type==='answerAI') {
@@ -1157,6 +1269,7 @@ async function configure(m) {
     if (run) cancelAnswer(run.token);
     const {prefs:stored}=await local.get('prefs');
     await local.set({prefs:{...stored,answerAI:m.enabled===true,randomFallback:m.randomFallback??prefs.randomFallback,
+      answerMode:['quick','balanced','precision','custom'].includes(m.answerMode)?m.answerMode:prefs.answerMode||'custom',
       strictReview:m.strictReview===undefined?prefs.strictReview:m.strictReview===true}});
     return true;
   }
@@ -1190,7 +1303,7 @@ async function configure(m) {
     const domestic=provider==='domestic' && enabled;
     Object.assign(update.prefs,{provider,credentials,...limits,questionImages:!!(domestic && (m.questionImages??prefs.questionImages)),
       choiceImages:!!(domestic && (m.choiceImages??prefs.choiceImages)),answerAI:!!(prefs.answerAI && domestic),
-      randomFallback:prefs.randomFallback,strictReview:prefs.strictReview});
+      answerMode:prefs.answerMode||'custom',randomFallback:prefs.randomFallback,strictReview:prefs.strictReview});
     if (run) cancelAnswer(run.token);
     if (run && (prefs.routerKey!==routerKey || prefs.shareImage!==shareImage || prefs.provider!==provider ||
         prefs.dailyCents!==limits.dailyCents || prefs.faultCalls!==limits.faultCalls ||

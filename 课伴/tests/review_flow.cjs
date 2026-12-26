@@ -129,4 +129,97 @@ module.exports=async({page,panel,site,tab,w,send,view})=>{
   await panel.locator('#strictReview').uncheck();
   await panel.locator('#randomFallback:enabled').waitFor();
   assert.equal((await send('settings')).randomFallback,true);
+  await panel.locator('#answerMode').selectOption('precision');
+  await panel.locator('#answerMode:enabled').waitFor();
+  assert.equal((await send('settings')).answerMode,'precision');
+  assert(await panel.locator('#randomFallback').isHidden());
+  await page.goto(site+'/work');
+  await page.evaluate(()=>{
+    const fill=n=>'<section class="mark_item"><div class="mark_name">'+n+'【填空题】请填写代号 ___</div>'+
+      '<label>第1空：<input name="r'+n+'" type="text"></label></section>';
+    document.body.innerHTML='<form>'+Array.from({length:24},(_,i)=>[0,4].includes(i)?fill(i+1):
+      '<fieldset><legend>'+i+' + 10 =</legend><label><input name="q'+i+'" type=radio value=A>'+(i+10)+
+      '</label><label><input name="q'+i+'" type=radio value=B>999</label></fieldset>').join('')+
+      '<button id=draft type=button>保存草稿</button><button id=finish type=button>提交</button></form>'+
+      '<a class=nextChapter href="/next">下一节</a>';
+    window.drafts=0;window.sent=[];
+    document.querySelector('#draft').onclick=()=>window.drafts++;
+    document.querySelector('#finish').onclick=()=>{
+      window.sent.push([...new FormData(document.forms[0]).values()]);
+      document.body.insertAdjacentHTML('beforeend','<div role="status">提交成功</div>');
+    };
+  });
+  await w.evaluate(()=>{
+    self.calls=[];
+    self.fetch=async(url,opts)=>{
+      const request=JSON.parse(opts.body);
+      self.calls.push(request.model);
+      const value=self.calls.length<=2?[]:self.calls.length<=5?[self.calls.length%2?'甲':'乙']:['零'];
+      return Response.json({choices:[{message:{content:JSON.stringify({answers:value})}}],
+        usage:{prompt_tokens:120,completion_tokens:10}});
+    };
+  });
+  await send('start',{tab});
+  const held=await view(v=>v.state?.reviewPage?.pendingRows?.length===2,78);
+  assert.equal(held.state.counts.answers,22);
+  assert.deepEqual(held.state.reviewPage.pendingRows,[1,5]);
+  assert.equal(held.state.paperOpen,true);
+  assert.equal(held.state.answerTrace.length,24);
+  assert.equal(await page.locator('input:checked').count(),22);
+  await page.locator('input[name=r5]').fill('手填');
+  await w.evaluate(async()=>{
+    const k='state.'+(await chrome.storage.local.get('run')).run.token;
+    const s=(await chrome.storage.local.get(k))[k];
+    s.watch.since-=180000;s.reviewPage.after=Date.now()+60000;
+    await chrome.storage.local.set({[k]:s});
+  });
+  const stalled=await view(v=>v.state?.watch.reported && v.state.reviewPage?.manualRows?.length,15);
+  assert(!stalled.state.recovery);
+  assert.deepEqual(await page.evaluate(()=>[window.sent,window.drafts]),[[],1]);
+  assert.equal(page.url(),site+'/work');
+  const key=stalled.state.reviewPage.key;
+  assert((await send('reviewRows',{tab,key,rows:[5],manual:true,revision:-1})).error);
+  assert.equal(await send('reviewRows',{tab,key,rows:[1]}),true);
+  const manual=await view(v=>v.state?.reviewPage?.pendingRows?.length===1 && v.state.reviewPage.manualRows.length,15);
+  assert.equal(await page.locator('input[name=r1]').inputValue(),'零');
+  await send('stop');
+  await send('start',{tab});
+  await view(v=>v.state?.reviewPage?.manualRows?.length && v.run.resume);
+  assert.equal(await send('reviewRows',{tab,key,rows:[5],manual:true,revision:manual.state.reviewPage.revision}),true);
+  const done=await view(v=>v.state?.submittedSheet?.received,18);
+  assert(!done.state.paperOpen);
+  assert.equal(done.state.counts.review,0);
+  assert.deepEqual(await page.evaluate(()=>window.sent),[Array.from({length:24},(_,i)=>i===0?'零':i===4?'手填':'A')]);
+  assert.equal(await w.evaluate(()=>self.calls.length),7);
+  await send('stop');
+  console.log('PASS 24 rows, 22 preserved across stall, single draft, targeted retry, manual approval and receipt');
+  await page.goto(site+'/work');
+  await page.evaluate(()=>{
+    document.body.innerHTML='<form><fieldset><legend>请选择颜色</legend>'+
+      '<label><input type=radio name=q value=A>绿色</label><label><input type=radio name=q value=B>蓝色</label>'+
+      '</fieldset><button type=button>提交</button></form>';
+    window.sent=0;
+    document.querySelector('button').onclick=()=>{
+      window.sent++;
+      document.querySelector('fieldset').insertAdjacentHTML('beforeend','<p class="correct-answer">正确答案：B</p>');
+      document.body.insertAdjacentHTML('beforeend','<div role="status">提交成功</div>');
+    };
+  });
+  await w.evaluate(()=>{
+    self.calls=[];
+    self.fetch=async(url,opts)=>{
+      self.calls.push(JSON.parse(opts.body).model);
+      const content=JSON.stringify({answers:self.calls.length>2?['B']:[]});
+      return Response.json({choices:[{message:{content}}],usage:{prompt_tokens:120,completion_tokens:10}});
+    };
+  });
+  await send('start',{tab});
+  await view(v=>v.state?.reviewPage?.retryRows?.length===1);
+  const graded=await view(v=>v.state?.grades?.length===1,37);
+  assert.equal(graded.state.grades[0].correct,true);
+  assert.equal(graded.state.grades[0].source,'review');
+  assert.equal(await page.evaluate(()=>window.sent),1);
+  assert.equal(await w.evaluate(()=>self.calls.length),4);
+  await send('stop');
+  console.log('PASS automatic second pass after cooldown, one receipt and explicit website feedback');
 };
