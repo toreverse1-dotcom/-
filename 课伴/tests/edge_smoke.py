@@ -88,6 +88,8 @@ async def verify():
                           turns.push([e.target.selectedIndex,performance.now()]);
                           if(turns.length===2)document.querySelector('i').dataset.taskState='done';
                         };</script>""")
+                elif path=="/discard":
+                    await r.fulfill(content_type="text/html;charset=utf-8",body='<i data-task-state="pending">任务点</i>')
                 elif path=="/late":
                     await r.fulfill(content_type="text/html;charset=utf-8",body="""<iframe src="/work?workId=77"></iframe>
                        <button class="nextChapter" onclick="window.advanced++">下一节</button>
@@ -225,6 +227,25 @@ async def verify():
                 assert [v[0] for v in turns]==[1,2] and turns[0][1]>=2000 and turns[1][1]-turns[0][1]>=2000,turns
                 await send({"type":"stop"})
                 print("PASS: timed reader advances in order, respecting page duration")
+                await page.goto(SITE+"/discard")
+                await panel.bring_to_front()
+                assert await send({"type":"start","tab":tabid}) is True
+                for _ in range(40):
+                    await asyncio.sleep(.2)
+                    before=await send({"type":"view"})
+                    if before["state"].get("safeReload"): break
+                assert before["state"].get("safeReload"),before
+                replaced=await worker.evaluate("async id=>(await chrome.tabs.discard(id)).id",tabid)
+                for _ in range(45):
+                    await asyncio.sleep(1)
+                    after=await send({"type":"view"})
+                    if after["state"].get("topDoc") and after["state"]["topDoc"]!=before["state"]["topDoc"]: break
+                assert after["state"]["topDoc"]!=before["state"]["topDoc"],after
+                assert after["owner"]==replaced and after["run"]["token"]==before["run"]["token"],after
+                assert after["state"]["counts"]["lessons"]==0
+                await send({"type":"stop"})
+                assert await worker.evaluate("async id=>(await chrome.tabs.get(id)).autoDiscardable",replaced)==initial
+                print("PASS: real tab discard, safe reload, session preserved and original preference restored")
             finally:
                 await ctx.close()
 

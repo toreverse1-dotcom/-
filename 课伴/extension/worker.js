@@ -1479,6 +1479,25 @@ chrome.alarms.onAlarm.addListener(async alarm=>{
 chrome.runtime.onStartup.addListener(async()=>{
   if ((await readRun())?.active) await chrome.alarms.create(watchdog,{periodInMinutes:0.5});
 });
+// Chrome can replace the tab id when discarding a page. Only follow the
+// browser's replacement event for the owned tab and the exact saved URL.
+chrome.tabs.onReplaced.addListener((added,removed)=>control(async()=>{
+  if (await readOwner()!==removed) return;
+  const run=await readRun();
+  if (!run?.active) return;
+  const tab=await chrome.tabs.get(added).catch(()=>null);
+  if (!tab || tab.url!==run.url || tab.pendingUrl && tab.pendingUrl!==run.url) return;
+  retire(run.token);
+  const {pinnedCourse}=await session.get('pinnedCourse');
+  const update={owner:added};
+  if (pinnedCourse?.tab===removed) update.pinnedCourse={tab:added};
+  await session.set(update);
+  if (tab.autoDiscardable && update.pinnedCourse)
+    await chrome.tabs.update(added,{autoDiscardable:false}).catch(()=>{});
+  return tab;
+}).then(tab=>{
+  if (tab) return pulse(added,tab.url,tab.discarded,tab.frozen);
+}));
 chrome.tabs.onRemoved.addListener(tab=>control(async()=>{
   if (await readOwner()===tab) {
     const run=await readRun();
