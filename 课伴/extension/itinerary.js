@@ -2,6 +2,54 @@
 // tab's pending work. Persist data only, no DOM handles, URLs or question text.
 const sectionKey=key=>'section:'+key;
 export const bookFrame=frames=>frames.find(f=>f.frame===0 && f.outline) || frames.find(f=>f.outline);
+const jobKey=(f,job,index)=>job.id?'id:'+job.id:'pos:'+(f.ancestry||[]).join('.')+':'+index+':'+job.kind;
+function localTasks(frames) {
+  return frames.flatMap(f=>(f.jobs||[]).map((job,index)=>({key:jobKey(f,job,index),kind:job.kind,done:job.done})));
+}
+function queueLocation(s,frames) {
+  const book=bookFrame(frames);
+  const section=book?.catalog || s.lesson?.catalog || s.lesson?.unit || s.lesson?.path;
+  return {section,index:frames.find(f=>f.part)?.part.index || s.lesson?.part || 1};
+}
+// The queue stores only identifiers, reason codes and counters. It can also
+// track courses without an outline, where a manual return still reconciles jobs.
+export function queueTasks(s,frames,reason,label,now,onlyNode) {
+  const {section,index}=queueLocation(s,frames);
+  if (!section || frames.some(f=>f.partial || f.offline || f.login || f.needsUser)) return;
+  const queue=s.queue ||= [];
+  const tasks=localTasks(frames).filter(job=>!job.done && (!onlyNode || job.key===onlyNode));
+  if (!tasks.length) tasks.push({key:'section',kind:'other'});
+  for (const {key,kind} of tasks) {
+    let job=queue.find(j=>j.section===section && j.index===index && j.key===key);
+    if (!job) {
+      job={section,index,key,kind,added:now,revisits:0};
+      queue.push(job);
+    }
+    Object.assign(job,{label,reason});
+  }
+  return tasks.length;
+}
+export function reconcileTasks(s,frames,complete=false) {
+  if (!s.queue?.length || frames.some(f=>f.partial || f.login || f.needsUser || f.offline)) return;
+  const {section,index}=queueLocation(s,frames);
+  const tasks=localTasks(frames);
+  const removed=new Set();
+  const keep=s.queue.filter(job=>{
+    if (job.section!==section || job.index!==index) return true;
+    const matches=tasks.filter(task=>task.key===job.key);
+    const done=matches.length?matches.every(task=>task.done):complete && job.key==='section';
+    if (done) removed.add(job.label);
+    return !done;
+  });
+  if (!removed.size) return;
+  s.queue.splice(0,s.queue.length,...keep);
+  s.skipped=(s.skipped||[]).filter(label=>!removed.has(label) || keep.some(j=>j.label===label));
+}
+export function registerVisit(s,section,index) {
+  for (const job of s.queue||[]) {
+    if (job.section===section && (!index || job.index===index)) job.revisits++;
+  }
+}
 export function survey(s,frames) {
   const book=bookFrame(frames);
   if (!book || !book.outline.length || frames.some(f=>f.partial)) return;
@@ -41,14 +89,14 @@ export function survey(s,frames) {
   }
   for (const f of frames) {
     for (const [i,job] of (f.jobs||[]).entries()) {
-      const id=job.id?'id:'+job.id:'pos:'+f.ancestry.join('.')+':'+i;
+      const id=jobKey(f,job,i);
       slot.jobs[id]={kind:job.kind,done:job.done};
     }
   }
   if (frames.some(f=>f.progress.done<f.progress.total || f.sheet && !f.sheet.receipt)) {
     slot.state='active';
   }
-  return {route,row,slot,index,book,strip};
+  return {route,row,slot,index,book,strip,queue:s.queue ||= []};
 }
 
 export function markPart(s,ctx,state,label) {
@@ -57,10 +105,11 @@ export function markPart(s,ctx,state,label) {
   slot.state=state;
   if (state==='deferred' && label) slot.label=label;
   if (state==='done') {
-    if (slot.label) s.skipped=s.skipped.filter(v=>v!==slot.label);
+    if (slot.label && !s.queue?.some(job=>job.label===slot.label)) s.skipped=s.skipped.filter(v=>v!==slot.label);
     delete slot.label;
-    // A verified local completion supersedes now-removed attachment nodes.
-    for (const job of Object.values(slot.jobs)) job.done=true;
+    for (const [id,job] of Object.entries(slot.jobs)) {
+      if (!s.queue?.some(j=>j.section===ctx.book.catalog && j.index===ctx.index && j.key===id)) job.done=true;
+    }
   }
 }
 
@@ -84,7 +133,8 @@ export function audit(ctx) {
     const record=route.rows[id];
     // Native auto-next can remove a player before its final scan. A prior
     // in-progress sample alone is not evidence that it should be replayed.
-    const conflict=Object.values(record.parts).some(p=>p.state==='deferred' || p.label) ||
+    const queued=ctx.queue?.filter(j=>j.section===item.key) || [];
+    const conflict=queued.length>0 || Object.values(record.parts).some(p=>p.state==='deferred' || p.label) ||
       item.key===book.catalog && unfinished(record);
     if (item.done && !conflict) {verified++;continue;}
     if (item.locked) {locked++;continue;}
@@ -93,20 +143,22 @@ export function audit(ctx) {
     else unknown++;
     if (item.key===book.catalog || !item.target || record.tries>=2) continue;
     if (conflict || missing || item.remaining>0 || !record.count)
-      targets.push({key:item.key,target:item.target,tries:record.tries,conflict});
+      targets.push({key:item.key,target:item.target,tries:record.tries,conflict,
+        priority:queued.length?1:0,oldest:queued[0]?.added||0});
   }
   for (const key of Object.keys(route.rows)) if (!visible.has(key)) unknown++;
   const result={unknown,locked,verified,left:outstanding.length};
   // A direct link may land on the last tab. Inspect earlier tabs before leaving.
-  if (strip && (row.rewinds||0)<2 && (!row.done || unfinished(row))) {
+  const pending=ctx.queue?.filter(j=>j.section===book.catalog && j.revisits<2) || [];
+  if (strip && (row.rewinds||0)<2 && (!row.done || unfinished(row) || pending.length)) {
     for (let i=1;i<index;i++) {
       const p=row.parts[i];
-      if (!p || p.state==='deferred' || p.state==='active') {
+      if (!p || p.state==='deferred' || p.state==='active' || pending.some(j=>j.index===i)) {
         result.part=i;break;
       }
     }
   }
-  result.target=targets.sort((a,b)=>a.tries-b.tries)[0];
+  result.target=targets.sort((a,b)=>a.tries-b.tries || a.priority-b.priority || a.oldest-b.oldest)[0];
   return result;
 }
 

@@ -13,7 +13,7 @@ export function trackLesson(s,href,main) {
   const prev=s.lesson;
   // Some players replace only the course area after a click and leave the old
   // chapter ID in the address bar. Prefer a newly selected row in this case.
-  const clicked=!!(s.nav?.tries || s.recovery?.skipAt);
+  const clicked=!!(s.nav?.tries || s.recovery?.skipAt || s.changedDocument);
   const hasIds=!!(prev?.unit && next.unit);
   const differentRow=prev?.catalog && next.catalog && prev.catalog!==next.catalog;
   const differentPart=prev?.part && next.part && prev.part!==next.part;
@@ -33,27 +33,87 @@ export function trackLesson(s,href,main) {
 
 // A document id changes on reload. Work ids are scoped to a lesson and origin.
 // Without a stable work id require the same browser frame, position and path.
+function workIds(u) {
+  return [...u.searchParams].filter(([k,v])=>/^(workid|quizid|workanswerid|paperid|testid)$/i.test(k) &&
+    /^[\w-]{1,100}$/.test(v)).map(([k,v])=>[k.toLowerCase(),v]).sort();
+}
 export function paperRef(f) {
   if (!f?.path || !/^https?:\/\//.test(f.origin) || f.frame==null) return;
   const u=new URL(f.path,f.origin);
-  const ids=[...u.searchParams].filter(([k,v])=>/^(workid|quizid|workanswerid|paperid|testid)$/i.test(k) &&
-    /^[\w-]{1,100}$/.test(v)).map(([k,v])=>[k.toLowerCase(),v]).sort();
+  const ids=workIds(u);
   return JSON.stringify([f.origin,f.ancestry,ids.length?ids:[f.frame,u.pathname]]);
 }
 
-export function acceptsReceipt(paper,frames,now) {
+const samePath=(a,b)=>Array.isArray(a) && a.length===b?.length && a.every((v,i)=>v===b[i]);
+function conflictingWork(paper,f) {
+  if (!paper.ref || !f.path || !/^https?:/.test(f.origin)) return false;
+  const ids=JSON.parse(paper.ref)[2];
+  return Array.isArray(ids[0]) && workIds(new URL(f.path,f.origin)).some(([key,value])=>
+    ids.some(([k,v])=>key===k && value!==v));
+}
+function receiptFrame(paper,frames,now) {
   const original=frames.find(f=>f.doc===paper.frame);
-  return frames.some(f=>{
+  return frames.find(f=>{
     if (!f.receiptId || paper.prior.includes(f.receiptId)) return false;
     if (f.doc===paper.frame) {
+      if (conflictingWork(paper,f)) return false;
       if (f.sheet?.key===paper.key || f.sheet?.resultView) return true;
       return !f.q && !f.sheet?.count;
     }
     if (!original && paper.ref && paperRef(f)===paper.ref && f.sheet?.receipt &&
         !f.q && (f.sheet.resultView || !f.sheet.count)) return true;
     // A generic toast in a parent is only trustworthy during the original window.
-    return now<=paper.until && paper.scope.includes(f.doc) && !f.sheet && !f.q;
+    return now<=paper.until && paper.scope.includes(f.doc) && !f.sheet && !f.q && !f.maskedPaper;
   });
+}
+export function acceptsReceipt(paper,frames,now) {
+  return !!receiptFrame(paper,frames,now);
+}
+
+// Only an observed transition on the enclosing task can replace a missing
+// toast. Never use a catalog count, an unrelated green task or elapsed time.
+function completedSubmission(state,frames) {
+  const p=state.submittedSheet, task=p.task;
+  if (task?.done || !frames.some(f=>f.frame===0 && f.doc===p.top) ||
+      p.part && !frames.some(f=>f.part?.index===p.part) ||
+      frames.some(f=>f.partial || f.login || f.offline || f.needsUser || f.dialogState ||
+        f.probe?.ready==='loading' || f.probe?.loading || f.resourceRetry || f.retry)) return;
+  const owner=frames.find(f=>f.doc===(task?.doc || p.singlePoint));
+  if (!owner?.progress.done) return;
+  const slot=frames.find(f=>f.frame===p.frameId || samePath(f.ancestry,p.ancestry));
+  if (slot && (slot.origin!==p.origin || !samePath(slot.ancestry,p.ancestry) ||
+      !p.ref || conflictingWork(p,slot) || !slot.sheet?.resultView ||
+      !slot.receiptId || p.prior.includes(slot.receiptId) || slot.attemptOpen)) return;
+  // Some pages put a single icon beside the entire frame instead of around
+  // it. Require a fresh grade in the original browser frame in this case.
+  if (!task) {
+    if (slot && slot.frame===p.frameId && owner.progress.total===1 && state.confirmPhase==='sent') return 'grade';
+    return;
+  }
+  // The job id may be stored only on the iframe that the site removed.
+  const jobs=owner.jobs.filter(j=>task.id && j.id?j.id===task.id:j.node===task.node);
+  if (jobs.length!==1 || !jobs[0].done) return;
+  const inside=frames.filter(f=>f.task?.node===jobs[0].node);
+  if (inside.some(f=>f.attemptOpen || f.maskedPaper || f.q || f.sheet && !f.sheet.receipt)) return;
+  if (slot) return inside.includes(slot)?'grade':undefined;
+  // The host can unload the entire quiz instead of opening a result page.
+  // Require our own confirmation, a previously pending task and an empty slot.
+  if (state.confirmPhase==='sent' && task.pending && !owner.unreadChild &&
+      !inside.some(f=>f.unreadChild || f.probe?.quizHint || f.receiptId) &&
+      !frames.some(f=>f.doc===p.frame || f.q || f.sheet && !f.sheet.receipt)) return 'task';
+}
+
+export function receiptEvidence(state,frames,now) {
+  const paper=state.submittedSheet;
+  const direct=receiptFrame(paper,frames,now);
+  if (direct) return direct.sheet?.resultView?'grade':'receipt';
+  const evidence=completedSubmission(state,frames);
+  if (evidence!=='task') {
+    delete paper.doneSince;
+    return evidence;
+  }
+  paper.doneSince??=now;
+  if (now-paper.doneSince>=3000) return evidence;
 }
 
 // The parent can still have a working "next" button while the paper iframe

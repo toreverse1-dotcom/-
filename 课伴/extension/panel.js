@@ -20,7 +20,7 @@ let changeId=0;
 $('playback').onchange=async()=>{
   const id=++changeId;
   const values={speedLimit:Number($('speedLimit').value),autoRead:$('autoRead').checked,
-    readSeconds:Number($('readSeconds').value)};
+    readSeconds:Number($('readSeconds').value),motion:$('motion').checked};
   playbackHint('正在保存');
   try {
     await request({type:'playback',...values});
@@ -50,6 +50,7 @@ async function setup() {
   for (const k of ['brave','ai','model','routerKey','speedLimit','readSeconds']) $(k).value=p[k];
   for (const k of ['online','mute','screenshots','skipStuck','autoRead','shareImage','questionImages','choiceImages']) $(k).checked=!!p[k];
   renderServices();
+  $('motion').checked=p.motion!==false;
   playbackHint('修改后自动保存');
   $('playback').disabled=false;
   $('threshold').value=p.threshold;
@@ -95,7 +96,9 @@ async function refresh() {
   $('status').textContent=run?.active?(state?.status||'正在启动'):run?(/^已(?:到|核实|复查)/.test(state?.status)?state.status:'自动操作已停止'):'尚未启动';
   if (run?.active && tab?.id!==owner) $('status').textContent+='（其他课程标签页）';
   const c=state?.counts;
-  if (run?.active && state?.manualReading) {
+  if (run?.active && state?.handoff) {
+    $('monitor').textContent='已让出操作 · 停手约 6 秒并退出编辑框后继续';
+  } else if (run?.active && state?.manualReading) {
     $('monitor').textContent='手动阅读期间暂停卡顿计时和自动跳过';
   } else if (run?.active && state?.recovery) {
     const r=state.recovery;
@@ -113,11 +116,20 @@ async function refresh() {
     (target && target!==state.speed?'（已请求 '+target+'×）':
       target && target<2 && state.speedChecked.limit>=2?'（可用最高档）':'')+'　':'';
   $('counts').textContent=c?speed+'切换 '+c.lessons+' 次　已答 '+c.answers+' 题　随机 '+(c.random||0)+' 题'+
+    (c.candidates?'　候选补答 '+c.candidates+' 题':'')+(c.retakes?'　重做 '+c.retakes+' 次':'')+
     (c.checked?'　经本机计算 '+c.checked+' 题':'')+
     (c.reviewed?'　双重复核 '+c.reviewed+' 题':'')+
     (c.rechecked?'　已复答 '+c.rechecked+' 题':'')+(c.review?'　待复查 '+c.review+' 题':''):'打开课程播放页，然后开始学习。';
   if (state?.grades?.length) $('counts').textContent+='　'+gradeSummary(state.grades).join(' · ');
   if (state?.route?.visits) $('counts').textContent+='　回补尝试 '+state.route.visits+' 次';
+  if (state?.queued) $('counts').textContent+='　待回补 '+state.queued+' 项';
+  if (c?.restored) $('counts').textContent+='　恢复 '+c.restored+' 题';
+  if (run?.active && state?.wait && !state.handoff) {
+    const {name,tries,until,working}=state.wait;
+    $('monitor').textContent+=' · '+name+(until!=null?'，已检查 '+tries+' 次':
+      working?'，已尝试处理同页其他任务':'，保留现场并持续检查变化');
+  }
+  if (state?.draftWarning) $('monitor').textContent+=' · 本地答案备份未成功，请在网站暂存';
   $('historyTitle').textContent='运行记录'+(state?.skipped?.length?' · 待复查 '+state.skipped.length+' 项':'');
   $('stop').hidden=!run?.active;$('start').hidden=!!run?.active && tab?.id===owner;
   $('start').disabled=!origin || starting;
@@ -183,14 +195,14 @@ function renderAnswerMode() {
   $('strictRow').hidden=!$('answerAI').checked || mode!=='custom';
   $('strictReview').checked=!!p.strictReview;
   $('strictReview').disabled=false;
-  $('fallbackRow').hidden=!$('answerAI').checked || p.strictReview || mode!=='custom';
+  $('fallbackRow').hidden=!$('answerAI').checked;
   $('randomFallback').checked=p.randomFallback!==false;
   $('randomFallback').disabled=false;
   $('answerHint').textContent=!available?'先在「AI 排查与其他设置」保存国内模型密钥。':
     !paid && !p.hasZhipu?'没有可用模型。请填写智谱密钥或调高上限。':
-    p.answerAI && mode==='precision'?'逐题独立复核。发生冲突时再验算一次，仅采纳能在本机复算且两份数据一致的结果。不会随机补选。':
-    p.answerAI && mode==='balanced'?'配图、填空、多选和常见数学题独立复核，普通题先答一次。没有把握时留待复查。':
-    p.answerAI && p.strictReview?route+' · 分两次独立作答。仅有一家可用时由同一家回答两次。沿用每日预算。复核期间不随机补选。':
+    p.answerAI && mode==='precision'?'逐题独立复核。冲突时再验算一次。复核未通过时按上方补答设置处理。':
+    p.answerAI && mode==='balanced'?'配图、填空、多选和常见数学题独立复核，普通题先答一次。':
+    p.answerAI && mode==='custom' && p.strictReview?route+' · 分两次独立作答。仅有一家可用时由同一家回答两次。沿用每日预算。':
     p.answerAI?route+' · 选择题和填空题共用每日预算。'+(p.randomFallback?'复答仍失败时会提交随机选项。':'无结果时留空待复查。'):
     '开启后发送题干与选项，DeepSeek 按用量扣费。'+(p.randomFallback?'无结果先随机补选，复答后提交。':'无结果时留空待复查。');
 }

@@ -3,8 +3,10 @@ import {advanceMilestones} from './progress.js';
 
 // A report is built from an allowlist. Raw activity logs can contain answers, URLs and page text.
 const stages = [
+  ['成绩未达标','成绩未达标，核对重做条件'],['重做核对','重新核对本卷答案'],
   ['正在复查课程目录','复查课程目录'],['复查目录','回补待完成章节'],['回补第','回补小节'],
   ['计时阅读','计时阅读'],['回执延迟','等待本卷回执'],['课程标签已休眠','标签页已休眠'],
+  ['本卷任务点已完成','复核交卷后的任务点'],['已核对本卷成绩','成绩页已确认'],['确认提交后','任务点已确认'],
   ['等待本小节','等待当前小节任务点'],['本小节已完成','复核小节入口'],['测验区域已有','测验区域未定位题目'],
   ['正在核对题目','寻找本题答案'],['题目页面发生变化','写入前题面变化'],['题目已变化','未写入，题面变化'],
   ['页面长时间未响应','课程页面响应超时'],['本节已完成','已完成，直接换节'],['正在通过目录','尝试目录换节'],
@@ -30,6 +32,7 @@ const blankStatuses=new Map([['empty','编辑框回读为空'],['sync','编辑�
   ['changed','内容已变化'],['invalid','输入未被接受'],['different','提交栏与编辑框不一致'],['editor','编辑器未打开']]);
 export const blankStatus=reason=>blankStatuses.get(reason) || '无法核实填写结果';
 const confirmationPhases=new Map([
+  ['retake','未达标，已请求重做'],
   ['waiting','尚未找到新的确认按钮'],['warning','出现缺题或警告，未确认'],['multiple','多个确认按钮，未确认'],
   ['disabled','确认按钮尚不可用'],['prior','按钮在提交前已存在'],['expired','等待确认窗口超时'],
   ['sent','已触发确认操作'],['unknown','确认操作未返回结果']
@@ -46,6 +49,8 @@ export function questionProblem(item) {
   return letter+questionProblems.get(item.reason);
 }
 const count=value=>Number.isSafeInteger(value) && value>=0?value:0;
+const waitNames=new Set(['恢复小节','等待小节加载','题目反馈','重做页面','核对重做入口','重做写入',
+  '编辑器同步','内嵌页面','提交被拒','交卷回执','题型识别','查找缺题','提交按钮','下一题入口','待复查题']);
 const layoutCounts=['slots','opened','editors','readable','writable','painted','aria','labels','letters','keys','native'];
 function scanSummary(scan) {
   if (!scan) return;
@@ -88,7 +93,7 @@ function answerSummary(a) {
   return ['第 '+count(a.row)+' 题',a.blanks?'填空 '+count(a.blanks)+' 空':questionTypes.get(a.type)||'选项题',
     a.slot?'第 '+count(a.slot)+' 空 · '+blankStatus(a.problem):a.ai?'已配置模型':'模型未启用或未配置',
     a.visual && '题面文字异常',
-    a.pictures && image,stage,a.checked && '经过本机计算',a.random && '随机补选',
+    a.pictures && image,stage,a.checked && '经过本机计算',a.random && (a.blanks?'随机补空':'随机补选'),a.candidate && '候选补答',
     a.arbitrated?'第三次验算确认':a.reviewed?'双重复核一致':a.conflict?'复核结果冲突':a.strict && a.stage==='empty'?'未通过双重复核':'',
     a.retry && '复答',a.correct===true?'网站判对':a.correct===false?'网站判错':'',reason].filter(Boolean).join(' · ');
 }
@@ -125,6 +130,9 @@ export function summarize(frames, state) {
     readers:readers.map(r=>({position:r.position, height:r.height, bottom:r.bottom})),
     questions:sheets.reduce((sum,s)=>sum+s.count,0), missing:sheets.reduce((sum,s)=>sum+s.missing+s.unreadable,0),
     confirmation:state.awaitingSheet?confirmationPhases.get(state.confirmPhase):undefined,
+    queued:count(state.queue?.length),
+    wait:waitNames.has(state.wait?.name)?{name:state.wait.name,tries:count(state.wait.tries),
+      holding:state.wait.until==null}:undefined,
     issues:sheets.flatMap(s=>s.issues || []).slice(0,8).map(item=>({
       type:/^(?:判断|单选|多选|填空|简答|论述|计算)题$/.test(item.type)?item.type:'未知题型',
       row:Number(item.row)||0,title:!!item.title,options:Number(item.options)||0,
@@ -135,7 +143,9 @@ export function summarize(frames, state) {
       fields:Number(item.fields)||0,pictures:Number(item.pictures)||0
     })),
     deferred:sheets.reduce((sum,s)=>sum+(s.pending||0),0),
-    pendingAnswer:frames.some(f=>!!f.q), receipt:sheets.some(s=>s.receipt), awaiting:!!state.awaitingSheet,
+    pendingAnswer:frames.some(f=>!!f.q), receipt:!!state.submittedSheet?.received || !state.awaitingSheet && sheets.some(s=>s.receipt),
+    receiptProof:['task','grade'].includes(state.submittedSheet?.proof)?state.submittedSheet.proof:undefined,
+    awaiting:!!state.awaitingSheet,
     needsUser:frames.some(f=>f.needsUser),manualReading:!!state.manualReading,
     footerPending:!!state.atEnd,
     next:frames.some(f=>f.next || f.skipTarget || f.part?.target), retries:state.media?.tries||0,

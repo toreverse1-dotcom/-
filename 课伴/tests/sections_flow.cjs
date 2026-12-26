@@ -1,6 +1,7 @@
 // Offline reproduction of reports 57–59. Both domains are intercepted by the harness.
 const assert=require('node:assert/strict');
 module.exports=async({page,w,desk,base,tab,site,send,view})=>{
+  await require('./receipt_flow.cjs')({page,tab,site,send,view});
   const start=async()=>assert.equal(await send('start',{tab}),true);
   const report=async()=>{
     const result=await send('report',{tab});

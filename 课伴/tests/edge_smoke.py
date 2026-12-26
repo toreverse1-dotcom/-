@@ -250,5 +250,7 @@ async def verify():
                 await ctx.close()
 
 if __name__=="__main__":
+    from resume_edge import verify_resume
     asyncio.run(verify())
+    asyncio.run(verify_resume())
 

@@ -172,7 +172,9 @@
       }
       const kind=frame?.src.match(/\/(video|audio|pdf|ppt|work|quiz|image|document)(?:\/|\.|\?|$)/i)?.[1]?.toLowerCase() ||
         (box.querySelector('video,audio')?'media':'other');
-      return [{id:job && /^[\w-]{1,100}$/.test(job)?String(job):null,kind,done:pointState(marker)==='done'}];
+      const state=pointState(marker);
+      return [{id:job && /^[\w-]{1,100}$/.test(job)?String(job):null,node:id(box),kind,
+        pending:state==='pending',done:state==='done'}];
     });
   }
   function completedTask(el) {
@@ -228,6 +230,8 @@
   const checked=el=>el.matches('input')?el.checked:el.hasAttribute('aria-checked')?el.getAttribute('aria-checked')==='true':
     el.matches(selectedSelector) || !!el.querySelector(selectedSelector);
   const filledRows=new WeakMap();
+  const userEdits=new WeakSet();
+  const recoveredChoices=new WeakMap();
   let deferredRows=new WeakMap(),sessionToken,resumeToken;
   const retryable=new WeakMap(),retried=new WeakMap();
   const editorSelector='.edui-editor-iframeholder iframe,iframe[id^="ueditor_"],iframe.ke-edit-iframe,.blank-input iframe,.fillBlank iframe,.fillblank iframe';
@@ -344,7 +348,8 @@
     const surface=surfaces.findLast(el=>el.matches('[role="textbox"],[onclick],.blank-input,.edui-editor-iframeholder')) ||
       surfaces.at(-1);
     if (!surface) return null;
-    surface.scrollIntoView({block:'center',behavior:'instant'});
+    if (handsOn() || stopped || !await bring(surface,'center') || !surface.isConnected ||
+        Date.now()>=until || handsOn() || stopped || needsUser()) return null;
     surface.click();
     const end=Math.min(until,Date.now()+550);
     while (group.isConnected && Date.now()<end) {
@@ -501,6 +506,7 @@
     }
     return top<=1800?{chunks,height:top,width}:null;
   }
+  const decodedPictures=new WeakMap();
   async function formulaImage(q,withLayout=false) {
     let list=q.pictures || [];
     if ((!list.length && !q.visual) || list.length>40) return null;
@@ -514,15 +520,20 @@
       if (!src) return null;
       const url=new URL(src,location.href);
       if (url.protocol!=='https:' || url.origin===location.origin || el.crossOrigin==='anonymous') return el;
+      const cached=decodedPictures.get(el);
+      if (cached?.src===url.href && cached.naturalWidth) return cached;
       const img=new Image();
       img.crossOrigin='anonymous';img.referrerPolicy='no-referrer';img.src=url.href;
       await img.decode();
+      decodedPictures.set(el,img);
       return img;
     };
+    let timer;
     try {
-      list=await Promise.all(list.map(load));
-      if (list.some(el=>!el)) return null;
+      list=await Promise.race([Promise.all(list.map(load)),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),3000);})]);
+      if (!list || list.some(el=>!el)) return null;
     } catch {return null;}
+    finally {clearTimeout(timer);}
     const sizes=list.map(el=>[el.naturalWidth||el.width,el.naturalHeight||el.height]);
     if (sizes.some(([w,h])=>!w || !h)) return null;
     // Number and wrap short formulas so a sheet with many small inline images stays legible.
@@ -653,21 +664,33 @@
         values.some((v,i)=>typeof v!=='string' || !v.trim() || v.length>180 ||
           (fields[i].maxLength>0 && v.length>fields[i].maxLength)))) return 'unselected';
     if (payload.strict && !payload.keep && before.some((v,i)=>v && v!==values[i].trim())) return 'changed';
-    q.box.scrollIntoView({block:'center'});
+    if (!animate()) q.box.scrollIntoView({block:'center',behavior:'instant'});
+    const stamp=epoch;
     const until=Date.now()+3600;
     for (const [i,field] of fields.entries()) {
       if (before[i]) continue;
+      // Keep the entire sequence within the extension's existing action deadline.
+      if (stamp!==epoch || handsOn() || stopped) return false;
       const needsActivation=!currentField(field);
       const el=await openSlot(field,until);
+      if (stamp!==epoch || handsOn() || stopped) return false;
       if (!el) return 'unselected';
-      if (needsActivation && token && await chrome.runtime.sendMessage({type:'checkSession',token}).catch(()=>false)!==true) return 'changed';
+      if ((needsActivation || animate()) && !await stillMine(token,stamp)) return false;
       if (!q.box.isConnected || !el.isConnected || fieldText(el) || el.disabled || el.readOnly ||
           token && token!==sessionToken || !frameVisible() || needsUser()) return 'changed';
       const value=values[i].trim();
       if (el.maxLength>0 && value.length>el.maxLength) return 'unselected';
+      if (animate() && el.ownerDocument===document) {
+        const budget=Math.floor((until-Date.now()-180)/(fields.length-i));
+        if (budget>620 && !await guide(el)) return false;
+        if (!await ink(el,value,Math.min(890,budget-(budget>620?520:0)))) return false;
+        if (!await stillMine(token,stamp) || currentField(field)!==el || !q.box.isConnected ||
+            el.disabled || el.readOnly || fieldText(el)) return false;
+      }
       el.focus({preventScroll:true});
       if (fieldText(el) || !el.isConnected) return 'changed';
       if (!writeAnswer(el,value)) return 'unselected';
+      accent(el);
     }
     const expected=before.map((v,i)=>v || values[i].trim());
     filledRows.set(q.box,{key:signature(q),values:expected,token,owned:before.map(v=>!v),retried:new Set()});
@@ -872,10 +895,64 @@
     return {box,stem,choices,multi,judge,visual,roots,pictures:pictures.length?pictures:undefined};
   }
   const sheetSubmitPattern=/^(?:提交(?:答案|作业|练习|试卷|全部答案|测验)?|交卷|完成作答|submit)$/i;
+  // Only a positively identified choice question with real, distinct controls
+  // can use the final, text-independent fallback. Never infer positions from
+  // decorative letters, disabled rows or a partially rendered image grid.
+  function nativeChoices(box,reason) {
+    if (!['stem','content','judge'].includes(reason) || box.querySelector(blankSelector) ||
+        box.closest('[role="dialog"],.modal') || !typePattern.test(text(box))) return;
+    const inputs=all(box,optionSelector);
+    const multi=/多选题|多项选择题/.test(text(box)),judge=/判断题|是非题|正误题/.test(text(box));
+    if (inputs.length<2 || inputs.length>12 || judge && inputs.length!==2 ||
+        inputs.some(el=>!el.matches(multi?'input[type=checkbox]':'input[type=radio]') ||
+          !active(el) || el.closest('[disabled],[inert]') || !el.name || !multi && el.name!==inputs[0].name)) return;
+    if (!multi && all(document,'input[type=radio]').some(el=>el.name===inputs[0].name &&
+        el.form===inputs[0].form && !box.contains(el))) return;
+    const choices=inputs.map((el,i)=>({el,label:el,name:'选项 '+(i+1)}));
+    return {box,choices,multi,judge,controlsOnly:true,stem:text(box).slice(0,1500),roots:[box]};
+  }
+  function rejectedSubmission() {
+    const notices=all(document,'[role=alert],[role=status],.submit-result,.layui-layer-msg,.ant-message-error,.error-message')
+      .filter(el=>visible(el) && !el.closest(quizSelector) &&
+        /^(?:本次|作业|试卷|练习)?(?:提交失败|交卷失败|未提交成功)[，,。！!\s]*(?:请(?:稍后)?(?:重新提交|重新交卷|重试))[。！!]*$/.test(text(el)));
+    return notices.length===1?id(notices[0]):undefined;
+  }
+  const submitSelector=buttonSelector+',.jb_btn,.btnBlue,.bluebtn,span[onclick],div[onclick]';
+  // Check raw controls even if a completed parent has already hidden the
+  // worksheet from the answering code. A previous attempt can still show a score.
+  function hasAttemptControls() {
+    return all(document,blankSelector+','+optionSelector).some(el=>!el.readOnly && active(el) &&
+      (el.closest(quizSelector+',form,.workArea,.mark_table') || /work|quiz|exercise|testpaper/i.test(location.pathname))) ||
+      all(document,listOption).some(el=>active(el) && el.matches('[onclick],[tabindex],[role="button"],[aria-checked]')) ||
+      all(document,submitSelector).some(el=>visible(el) && sheetSubmitPattern.test(text(el).replace(/\s/g,'')));
+  }
   const dialogs='dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],.layui-layer,.modal,.dialog,.popDiv,#popDiv,.popBox,.ant-modal,.el-message-box,.cx_alert,.confirm-dialog,.alertDialog,.ui-dialog,.artDialog,.popWindow,.popCon,.popWrap,.popAlert,.popbox,.alertBox,.alertWin,.pop_up,.popLayer,.submitConfirm,#confirmSubWin,#submitConfirm,.sweet-alert,.swal2-popup,.layer-anim';
   const confirmControls=buttonSelector+',.jb_btn,.layui-layer-btn0,.btnConfirm,.btnBlue,.bluebtn,.popConfirm,span[onclick],div[onclick],.popBottom>span,.popBottom>div,.popBtn>span,.popBtn>div';
   const enabledButton=el=>active(el) && !el.closest('.disabled,.is-disabled,.btnDisabled,.btn-disabled,[disabled],[aria-disabled="true"],[inert]') &&
     getComputedStyle(el).pointerEvents!=='none';
+  // Only react to an explicit grade rejection. A review page with an optional
+  // "try again", network error or unrelated confirmation is not permission.
+  function failedAttempt() {
+    const prompts=[];
+    for (const box of all(document,dialogs+',.workResult,.test-result,.submit-result,[role="alert"]')) {
+      if (!visible(box)) continue;
+      const message=text(box).replace(/\s/g,'');
+      if (message.length>450 || !/不合格|未达(?:到|标)|未通过|未及格|不及格|正确率.{0,12}低于/.test(message) ||
+          !/答题|作答|正确率|成绩|得分|分数|测验|测试|练习|试卷|重做|及格/.test(message)) continue;
+      const barred=/删除|支付|购买|扣费|验证码|人脸|身份验证|未答完|漏答|次数(?:已)?用完|不能再|不可重|(?:剩余|还可|可再)(?:作答|答题|重做)?(?:次数?)?[:：]?0(?!\d)|已达.{0,5}上限/.test(message);
+      const choices=all(box,confirmControls).filter(b=>visible(b) &&
+        /^(?:重新作答|重新答题|重新测验|重新测试|重做|重新做题|再做一次|再次作答|再答一次|再试一次|返回修改|修改答案)$/.test(text(b).replace(/\s/g,'')));
+      const buttons=[...new Set(choices.filter(b=>!choices.some(other=>other!==b && other.contains(b))))];
+      if (!buttons.length && /请重新(?:作答|答题|测验|测试)|请重做|返回修改/.test(message)) {
+        buttons.push(...all(box,'button,[role="button"],.layui-layer-btn0').filter(b=>visible(b) && /^(确定|确认|知道了)$/.test(text(b))));
+      }
+      const button=buttons.length===1 && buttons[0];
+      prompts.push({box,button:!barred && button && enabledButton(button) && !button.matches('[target="_blank"]')?button:null,barred});
+    }
+    const leaves=prompts.filter(p=>!prompts.some(other=>other!==p && p.box.contains(other.box)));
+    if (leaves.length===1) return leaves[0];
+    if (leaves.length) return {box:leaves[0].box,button:null};
+  }
   function submitConfirmation() {
     const candidates=[],seen=[];
     let state='';
@@ -973,7 +1050,17 @@
     for (const el of blocks) for (let p=el.parentElement;p;p=p.parentElement) leafSet.delete(p);
     const leaves=[...leafSet];
     const failures=new Map();
-    const rows=leaves.map(el=>readQuestion(el,failures));
+    const rows=leaves.map(el=>{
+      try {
+        return readQuestion(el,failures) ||
+          (recoveredChoices.get(el)===sessionToken && sessionToken?nativeChoices(el,failures.get(el)?.reason):null);
+      } catch (error) {
+        // A detached editor must not discard every other recognized question.
+        if (!(error instanceof DOMException || error instanceof TypeError)) throw error;
+        failures.set(el,{reason:'target'});
+        return null;
+      }
+    });
     if (resumeToken) for (const row of rows) {
       if (!row) continue;
       const saved=filledRows.get(row.box);
@@ -984,17 +1071,14 @@
       if (retryable.get(row.box)===resumeToken) retryable.set(row.box,sessionToken);
     }
     let receipt=all(document,'[role="status"],.submit-result,.workResult,.result-title,.test-result,.layui-layer-msg,.ant-message-success,[role="alert"]').find(el=>visible(el) && /^(?:作业|练习|测验|试卷|恭喜[，,]?)?(?:已提交|提交成功|交卷成功|作答完成|本次练习已完成)[！!。]?$/.test(text(el)));
-    // A result view may replace the whole editor, including the submit toast.
-    // Never use a previous score next to a still editable attempt.
-    let resultView=false;
-    if (!receipt && leaves.length && rows.every(r=>!r) && leaves.some(box=>/我的答案\s*[:：]/.test(text(box))) &&
-        !leaves.some(box=>all(box,blankSelector+','+optionSelector).some(active)) &&
-        !findButton(document,sheetSubmitPattern)) {
-      receipt=all(document,'.workResult,.mark_score,.result-title,.score,.test-result,span,p,div')
-        .find(el=>el.childElementCount<4 && /^本次成绩\s*[:：]?\s*\d+(?:\.\d+)?\s*分$/.test(clean(el.textContent)) && visible(el));
-      resultView=!!receipt;
-    }
-    const sheet=leaves.length>1 || rows[0]?.fields || ((leaves.length || receipt) && !(media || videos()).length &&
+    // Graded pages can drop all the old question wrappers or retain static
+    // option lists. Require both visible grade and answer text, never full marks alone.
+    const body=document.body;
+    const gradeText=body?.textContent.includes('本次成绩')?body.innerText:'';
+    const resultView=!!gradeText && /本次成绩\s*[:：]?\s*\d+(?:\.\d+)?\s*分/.test(gradeText) &&
+      /我的答案\s*[:：]/.test(gradeText) && !hasAttemptControls();
+    if (resultView) receipt ||= body;
+    const sheet=resultView || leaves.length>1 || rows[0]?.fields || ((leaves.length || receipt) && !(media || videos()).length &&
       (/work|quiz|exercise|testpaper/i.test(location.pathname) || leaves.some(el=>el.closest('form,.mark_table,.workArea')) || !!findButton(document,nextPattern)));
     if (!sheet && !(leaves.length===1 && !rows[0] && /填空题/.test(text(leaves[0]))))
       return {q:rows.find(Boolean),sheet:null,receipt};
@@ -1019,9 +1103,9 @@
     };
     const deferred=q=>q && deferredRows.has(q.box) && deferredRows.get(q.box)===signature(q);
     const index=rows.findIndex(q=>q && !verified(q) && !deferred(q));
-    let q=index>=0?rows[index]:null;
+    let q=index>=0 && !resultView?rows[index]:null;
     if (q) q.row=index;
-    const submitControl=all(document,buttonSelector+',.jb_btn,.btnBlue,.bluebtn,span[onclick],div[onclick]').find(el=>
+    const submitControl=all(document,submitSelector).find(el=>
       visible(el) && sheetSubmitPattern.test(text(el).replace(/\s/g,'')) && !el.closest(dialogs) && !leaves.some(box=>box.contains(el)));
     const submit=enabledButton(submitControl)?submitControl:null;
     const nextQuestion=findButton(document,/^下一题[›>»→]?$/);
@@ -1158,7 +1242,8 @@
       const editor=el.matches(editorSelector) && !!el.contentDocument?.body;
       const role=editor?'editor':/work|testpaper|exercise|quiz/i.test(el.src)?'quiz':
         /knowledge|cards|chapter/i.test(el.src) || el.id==='iframe'?'cards':'other';
-      children.push({i,role,done:completedTask(el)});
+      const owner=el.closest('.ans-attach-ct,[data-task-state]');
+      children.push({i,role,done:completedTask(el),task:owner && id(owner)});
     }
     return children;
   }
@@ -1182,6 +1267,30 @@
     return key;
   }
   const signature = q => q.signature ??= JSON.stringify([q.stem,q.multi,q.choices.map(c=>c.name),q.fields?.length,q.pictures?.map(pictureKey)]);
+  // A compact ordered row identity lets a redrawn form be checked without
+  // persisting the text, picture URLs, or user-entered blanks.
+  function rowTag(row) {
+    const data=JSON.stringify([row.stem,row.multi,row.judge,row.choices.map(c=>c.name),row.fields?.length,
+      row.pictures?.map(el=>el.currentSrc || el.src || pictureKey(el))]);
+    let tag=2166136261;
+    for (let i=0;i<data.length;i++) tag=Math.imul(tag^data.charCodeAt(i),16777619);
+    return tag;
+  }
+  function attemptRow(row) {
+    if (!row) return null;
+    const tag=rowTag(row);
+    if (row.fields) return {tag,size:0};
+    const saved=filledRows.get(row.box);
+    const selected=row.choices.flatMap((c,i)=>checked(c.el)?[i]:[]);
+    const owned=saved?.token===sessionToken && saved.key===signature(row) && saved.indices?.join(',')===selected.join(',');
+    const answers=confirmed(row);
+    const published=answers.length?row.choices.flatMap((c,i)=>answers.includes(c.name)?[i]:[]):undefined;
+    const marks=all(row.box,'.answer-result,.judge-result,[data-answer-result],.mark_result')
+      .filter(visible).map(text).filter(v=>/^(?:回答|作答|答案)(?:正确|错误)$/.test(v));
+    const correct=published?selected.join(',')===published.join(','):marks.length===1?marks[0].endsWith('正确'):undefined;
+    return {tag,size:row.choices.length,multi:row.multi,selected,owned,correct,published,
+      weak:owned?saved.weak||0:0,manual:!!saved?.manual};
+  }
   const visualKeys=new WeakMap();
   function questionKey(q) {
     let key=signature(q);
@@ -1215,6 +1324,8 @@
   function snapshot(site,token,checkConfirmation=true,resume) {
     if (token && token!==sessionToken) {
       resumeToken=resume && resume===sessionToken?resume:null;
+      interrupt();
+      stopped=false;manualUntil=0;manualField=null;lastSignal=0;previousFocus=null;
       sessionToken=token;
       if (!resumeToken) deferredRows=new WeakMap();
     }
@@ -1223,11 +1334,16 @@
     const panes=readers(),media=videos(),timed=timedPage();
     const nav=navigation(panes),page=quizPage(media),q=page.q;
     const prompt=checkConfirmation?submitConfirmation():null;
+    const failure=checkConfirmation && failedAttempt();
+    if (checkConfirmation && page.sheet && !page.sheet.unreadable && !page.sheet.missing)
+      page.sheet.attempt=page.rows.map(attemptRow);
     const {feedback,retry}=quizControls(),resource=resourceRetry();
     return {
       resourceRetry:resource && id(resource),confirm:prompt?.button && id(prompt.button),
       dialogState:prompt?.state || undefined,priorButtons:prompt?.seen.length?prompt.seen:undefined,
-      receiptId:page.receipt && id(page.receipt),
+      failedAttempt:failure?{id:id(failure.box),button:failure.button && id(failure.button),barred:failure.barred}:undefined,
+      receiptId:page.receipt && id(page.receipt),rejection:checkConfirmation && rejectedSubmission(),
+      attemptOpen:checkConfirmation && hasAttemptControls(),
       ancestry:framePath(),probe:probe(page),local:nav.local,partFooter:nav.partFooter,
       outline:outline(nav),jobs:taskList(),
       timed:timed && {key:timed.key,index:timed.index,count:timed.count,delay:timed.delay},
@@ -1239,11 +1355,13 @@
       doc, origin:location.origin,path:location.pathname + location.search, chapter:nav.chapter, next:!!nav.next, explicit:nav.explicit,last:nav.last,strict:nav.strict,mooc:!!profile.next,
       progress:progress(nav),sheet:page.sheet, readers:panes.map(el=>({key:id(el),position:Math.round(el.scrollTop),
         height:el.scrollHeight-el.clientHeight,bottom:el.scrollTop+el.clientHeight>=el.scrollHeight-2})),
-      foreground:!document.hidden,offline:!navigator.onLine,privateForm:!!document.querySelector('input[type="password"],[autocomplete="one-time-code"],[autocomplete^="cc-"]'),
+      foreground:!document.hidden,editing:handsOn(),offline:!navigator.onLine,privateForm:!!document.querySelector('input[type="password"],[autocomplete="one-time-code"],[autocomplete^="cc-"]'),
       feedback:feedback && id(feedback), retry:retry && id(retry), login:all(document,'input[type="password"]').some(visible),
       videos:media.map(v=>({key:mediaKey(v),ended:v.ended,paused:v.paused,time:v.currentTime,rate:v.playbackRate,
         duration:Number.isFinite(v.duration)?Math.floor(v.duration):null,ready:v.readyState,error:!!v.error,errorCode:v.error?.code})),
-      q:q && {key:questionKey(q),visual:q.visual,stem:q.visual?'题干见配图上方':q.stem.slice(0,1800),
+      q:q && {key:questionKey(q),tag:rowTag(q),entered:!!q.fields?.some(el=>fieldText(el)),controlsOnly:!!q.controlsOnly,
+        userEdited:userEdits.has(q.box),
+        visual:q.visual,stem:q.visual?'题干见配图上方':q.stem.slice(0,1800),
         options:q.choices.map((c,i)=>optionText(q,c,i)),multi:q.multi,
         sequences:q.visual?permutationEvidence(q.stem):undefined,
         blanks:q.fields?.length,judge:q.judge || undefined,hasPictures:q.visual || !!q.pictures?.length,complete:!!q.fields?.every(el=>fieldText(el)),
@@ -1273,20 +1391,259 @@
     return parts.join('\n').slice(-6500);
   }
   function scrollCourseEnd(nav) {
+    const moves=[];
     // The study column can have its own vertical scrollbar alongside the catalog.
     const anchor=nav.part?.group || all(document,'#iframe,iframe[src*="cards"],.ans-attach-ct').find(visible);
     for (let el=anchor?.parentElement;el && el!==document.body;el=el.parentElement) {
       if (el.clientHeight>=160 && el.scrollHeight>el.clientHeight+2 &&
           /auto|scroll|overlay/.test(getComputedStyle(el).overflowY)) {
-        el.scrollTo({top:el.scrollHeight,behavior:'instant'});
+        moves.push([el,el.scrollHeight]);
         break;
       }
     }
     if (window===window.top || anchor) {
-      document.scrollingElement?.scrollTo({top:document.scrollingElement.scrollHeight,behavior:'instant'});
+      const root=document.scrollingElement;
+      if (root && !moves.some(([el])=>el===root)) moves.push([root,root.scrollHeight]);
     }
+    return glide(moves);
   }
-  async function act(action, payload, token) {
+  // Minimum-jerk travel: zero velocity and acceleration at both ends.
+  const ease=t=>t*t*t*(10+t*(-15+6*t));
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+  let enabled=true,epoch=0,manualUntil=0,manualField=null,lastSignal=0,stopped=false;
+  const cancelers=new Set();
+  const animate=()=>enabled && !document.hidden && !reduced.matches;
+  const editing=()=>!!(manualField?.isConnected && document.activeElement===manualField && document.hasFocus());
+  const handsOn=()=>Date.now()<manualUntil || editing();
+  function interrupt(manual=false) {
+    epoch++;
+    if (manual) manualUntil=Date.now()+6000;
+    for (const cancel of [...cancelers]) cancel();
+  }
+  function takeOver(e) {
+    if (!sessionToken || stopped || !e.isTrusted || document.hidden) return;
+    if (e.type==='beforeinput' || e.type==='compositionstart' ||
+        e.type==='pointerdown' && e.target.closest?.('label,input,textarea,[role=radio],[role=checkbox]')) {
+      const row=e.target.closest?.(quizSelector);
+      if (row) userEdits.add(row);
+    }
+    if (e.type==='keydown' && (e.ctrlKey || e.metaKey || e.altKey || ['Control','Meta','Alt','Shift'].includes(e.key))) return;
+    const field=e.target.closest?.('textarea,input:not([type=radio],[type=checkbox],[type=button],[type=submit]),[contenteditable=true],[contenteditable=""]');
+    if (field) manualField=field;
+    if (e.type==='keydown' && e.key==='Tab') setTimeout(()=>{
+      const focused=document.activeElement;
+      if (focused?.matches('input,textarea,[contenteditable=true]')) manualField=focused;
+    },0);
+    interrupt(true);
+    if (Date.now()-lastSignal<150) return;
+    lastSignal=Date.now();
+    void chrome.runtime.sendMessage({type:'handoff',token:sessionToken}).catch(()=>{});
+  }
+  for (const event of ['pointerdown','wheel','keydown','beforeinput','compositionstart'])
+    addEventListener(event,takeOver,{capture:true,passive:true});
+  chrome.runtime.onMessage.addListener(m=>{
+    if (m.type==='cancelMotion' && m.token===sessionToken) {
+      if (!m.manual) stopped=true;
+      interrupt(m.manual);
+    }
+  });
+  // requestAnimationFrame can stop in hidden tabs. Settle the wait on visibility
+  // change or deadline. On user intervention leave the scroll at its current position.
+  function travel(ms,frame,linear=false) {
+    if (!animate() || !ms) {frame(1);return Promise.resolve(true);}
+    return new Promise(resolve=>{
+      const start=performance.now();
+      let raf,timer,done=false;
+      function finish(ok) {
+        if (done) return;
+        done=true;
+        clearTimeout(timer);
+        cancelAnimationFrame(raf);
+        cancelers.delete(cancel);
+        document.removeEventListener('visibilitychange',settle);
+        if (ok) frame(1);
+        resolve(ok);
+      }
+      const cancel=()=>finish(false),settle=()=>finish(!handsOn() && !stopped);
+      const tick=now=>{
+        const t=Math.max(0,(now-start)/ms);
+        if (t>=1 || !animate()) return settle();
+        frame(linear?t:ease(t));
+        raf=requestAnimationFrame(tick);
+      };
+      cancelers.add(cancel);
+      document.addEventListener('visibilitychange',settle);
+      timer=setTimeout(settle,ms+140);
+      raf=requestAnimationFrame(tick);
+    });
+  }
+  function glide(moves,reading=false) {
+    const paths=moves.map(([el,delta])=>({el,from:el.scrollTop,
+      delta:Math.min(el.scrollHeight-el.clientHeight,Math.max(0,el.scrollTop+delta))-el.scrollTop}))
+      .filter(p=>Math.abs(p.delta)>=1);
+    if (!paths.length) return Promise.resolve(true);
+    const dist=Math.max(...paths.map(p=>Math.abs(p.delta)));
+    const duration=reading?Math.min(1200,320+Math.sqrt(dist)*27):Math.min(590,130+Math.sqrt(dist)*13);
+    return travel(duration,t=>{
+      for (const {el,from,delta} of paths) if (el.isConnected)
+        el.scrollTo({top:from+delta*t,behavior:'instant'});
+    });
+  }
+  function bring(el,block='nearest') {
+    if (!el?.isConnected) return Promise.resolve(false);
+    if (!animate()) {el.scrollIntoView({block,behavior:'instant'});return Promise.resolve(true);}
+    const moves=[];
+    const rect=el.getBoundingClientRect();
+    let top=rect.top,bottom=rect.bottom;
+    for (let box=el.parentElement;box;box=box.parentElement) {
+      const root=box===document.scrollingElement;
+      if (!root && !/auto|scroll|overlay/.test(getComputedStyle(box).overflowY)) continue;
+      const height=root?innerHeight:box.clientHeight;
+      if (!height || box.scrollHeight<=height+1) continue;
+      const edge=root?0:box.getBoundingClientRect().top+box.clientTop;
+      const gap=Math.min(28,height*.1);
+      const start=top-edge,end=bottom-edge;
+      if (start>=gap && end<=height-gap) continue;
+      let delta=start<gap?start-gap:end-height+gap;
+      if (rect.height>height-2*gap) delta=start-gap;
+      else if (block==='center') delta=(start+end-height)/2;
+      delta=Math.min(box.scrollHeight-height-box.scrollTop,Math.max(-box.scrollTop,delta));
+      moves.push([box,delta]);
+      top-=delta;bottom-=delta;
+    }
+    return glide(moves);
+  }
+  // A transient focus guide, not a cursor. All timings below affect presentation only.
+  let previousFocus;
+  function layer() {
+    const node=document.createElement('div');
+    node.setAttribute('aria-hidden','true');
+    node.style.cssText='all:initial;position:fixed;pointer-events:none;z-index:2147483646;overflow:hidden;box-sizing:border-box;contain:strict';
+    document.documentElement.append(node);
+    return node;
+  }
+  async function guide(el,choices=0,precise=false) {
+    if (!animate() || !el?.isConnected) return true;
+    const rect=el.getBoundingClientRect();
+    if (!rect.width || !rect.height || rect.bottom<0 || rect.top>innerHeight) return true;
+    const x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+    const prev=previousFocus?.el?.isConnected && performance.now()-previousFocus.at<5500?
+      previousFocus.el.getBoundingClientRect():null;
+    const sx=prev?prev.left+prev.width/2:x,sy=prev?prev.top+prev.height/2:y;
+    const distance=Math.hypot(sx-x,sy-y);
+    const width=Math.max(16,Math.min(rect.height,rect.width));
+    const aim=Math.min(440,105+59*Math.log2(1+distance/width));
+    const decide=choices?Math.min(310,88*Math.log2(choices+1)):0;
+    const close=precise?145:55;
+    const fromX=x+Math.max(-180,Math.min(180,sx-x));
+    const fromY=y+Math.max(-190,Math.min(190,sy-y));
+    if (decide && !await travel(decide,()=>{})) return false;
+    const cue=layer();
+    Object.assign(cue.style,{border:'2px solid #269575',borderRadius:'9px',boxShadow:'0 0 0 3px #30a87a19',background:'#31af8410'});
+    try {
+      const arrived=await travel(aim,t=>{
+        const w=14+(rect.width-8)*t,h=14+(rect.height-8)*t;
+        Object.assign(cue.style,{left:(fromX+(x-fromX)*t-w/2)+'px',top:(fromY+(y-fromY)*t-h/2)+'px',
+          width:w+'px',height:h+'px',opacity:String(.26+.60*t)});
+      });
+      if (!arrived || !el.isConnected) return false;
+      previousFocus={el,at:performance.now()};
+      return await travel(close,t=>cue.style.opacity=String(.86-.65*t));
+    } finally {cue.remove();}
+  }
+  // Preview grapheme clusters in a closed shadow root, never intermediate form
+  // values. A cancelled preview is removed before any input event is sent.
+  async function ink(el,value,budget) {
+    if (!animate() || el.ownerDocument!==document || budget<80 ||
+        !el.matches('input[type=text],input:not([type]),textarea') || el.value) return true;
+    const rect=el.getBoundingClientRect(),css=getComputedStyle(el);
+    if (!rect.width || !rect.height || rect.bottom<0 || rect.top>innerHeight || css.direction!=='ltr') return true;
+    const glyphs=Intl.Segmenter?Array.from(new Intl.Segmenter('zh',{granularity:'grapheme'}).segment(value),p=>p.segment):Array.from(value);
+    const stops=[];
+    let sum=0;
+    for (const [i,c] of glyphs.entries()) {
+      sum+=i===0?94:/[，。 、,;:]/.test(glyphs[i-1])?140:/[+−=\/()]/.test(c)?98:/[0-9a-z]/i.test(c)?48:76;
+      stops.push(sum);
+    }
+    const node=layer(),content=document.createElement('div');
+    node.attachShadow({mode:'closed'}).append(content);
+    Object.assign(node.style,{left:rect.left+'px',top:rect.top+'px',width:rect.width+'px',height:rect.height+'px',
+      borderRadius:css.borderRadius,border:'1px solid #2d9879',background:css.backgroundColor==='rgba(0, 0, 0, 0)'?'#fff':css.backgroundColor});
+    Object.assign(content.style,{font:css.font,color:css.color,display:'flex',height:'100%',alignItems:'center',
+      whiteSpace:'pre',paddingLeft:css.paddingLeft,letterSpacing:css.letterSpacing});
+    const textNode=document.createTextNode(''),caret=document.createElement('span');
+    caret.style.cssText='display:inline-block;width:2px;height:1.08em;background:#198564;margin-left:1px;flex-shrink:0';
+    content.append(textNode,caret);
+    try {
+      let n=0;
+      return await travel(Math.min(budget,sum+110),t=>{
+        while(n<stops.length && stops[n]<=t*(sum+110)) textNode.appendData(glyphs[n++]);
+        node.scrollLeft=node.scrollWidth;
+      },true);
+    } finally {node.remove();}
+  }
+  function accent(el,delay=0,ink=false) {
+    if (!animate() || !el?.animate || !el.isConnected) return;
+    const first={outline:'2px solid rgba(17,131,94,.64)',outlineOffset:'2px'};
+    if (ink) first.color='transparent';
+    const effect=el.animate([first,{outline:'2px solid rgba(17,131,94,.32)',outlineOffset:'4px',offset:.35},
+      {outline:'2px solid rgba(17,131,94,0)',outlineOffset:'6px'}],
+      {duration:540,delay,easing:'cubic-bezier(.22,.68,.3,1)'});
+    const cancel=()=>effect.cancel();
+    cancelers.add(cancel);
+    effect.onfinish=effect.oncancel=()=>cancelers.delete(cancel);
+  }
+  async function stillMine(token,stamp) {
+    if (stamp!==epoch || stopped || handsOn() || needsUser() || !frameVisible()) return false;
+    return !token || token===sessionToken &&
+      await chrome.runtime.sendMessage({type:'checkSession',token}).catch(()=>false)===true && stamp===epoch;
+  }
+  async function act(action,payload,token) {
+    if (token && sessionToken && token!==sessionToken || stopped) return false;
+    const interrupted=action==='confirmSheet'?'changed':false;
+    if (handsOn()) return interrupted;
+    enabled=payload?.motion!==false;
+    const stamp=epoch;
+    let target;
+    if (action==='revisit') {
+      const nav=navigation();
+      const entry=nav.entries?.find((row,i)=>rowKey(row,i)===payload.key);
+      target=entry?.querySelector('.posCatalog_name,a[href],button') || entry;
+    } else if (action==='returnPart') {
+      target=navigation().part?.items?.[payload.part-1];
+    } else if (action==='answer' && !payload.keep) {
+      const q=question();
+      if (!q || questionKey(q)!==payload.key) return false;
+      target=q.box;
+    } else if (action==='turnPage') {
+      const page=timedPage();
+      target=page?.button || page?.select;
+    } else if (action==='part') target=navigation().part?.button;
+    else if (action==='next' || action==='reveal' || action==='defer') {
+      const nav=navigation();
+      target=payload.directory || (nav.directory && payload.target===id(nav.directory))?nav.directory:nav.next;
+    } else if (action==='sheet' || action==='revealSheet') {
+      const page=quizPage();
+      target=payload.submit?page.submit:page.nextQuestion;
+    } else if (action==='confirmSheet') target=submitConfirmation().button;
+    if (target && animate()) {
+      if (!await bring(target,action==='answer'?'center':'nearest')) return interrupted;
+      if (!target.isConnected) return interrupted;
+      if (action==='answer') {
+        const q=question();
+        if (!q || questionKey(q)!==payload.key) return false;
+        const chosen=q.choices?.[payload.indices?.[0]];
+        if (chosen) {
+          const option=chosen.label || chosen.el.closest('label') || chosen.el;
+          if (!await bring(option) || !await guide(option,q.choices.length,q.multi)) return false;
+        }
+      } else if (['reveal','revealSheet'].includes(action)) accent(target);
+      else if (!await guide(target,0,['sheet','confirmSheet'].includes(action))) return interrupted;
+      if (!target.isConnected || !await stillMine(token,stamp)) return interrupted;
+    }
+    return perform(action,payload,token);
+  }
+  async function perform(action, payload, token) {
     if (token && sessionToken && token!==sessionToken) return false;
     if (!frameVisible()) return false;
     if (action === 'notes') return materials();
@@ -1326,7 +1683,9 @@
           nav.catalog!==payload.from || (nav.part?.index||0)!==payload.index) return false;
       let button;
       if (action==='returnPart') {
-        if (nav.part?.count!==payload.count || payload.part>=payload.index) return false;
+        if (nav.part?.count!==payload.count || !Number.isInteger(payload.part) ||
+            payload.part<1 || payload.part>payload.count || payload.part===payload.index ||
+            payload.part>payload.index && payload.resume!==true) return false;
         const item=nav.part.items[payload.part-1];
         button=item?.querySelector('button,a,[role="tab"]') || item;
       } else {
@@ -1355,7 +1714,7 @@
         if (payload.manual) {
           const value=row.fields?{values:row.fields.map(fieldText),owned:row.fields.map(()=>false),retried:new Set()}:
             {indices:row.choices.flatMap((c,i)=>checked(c.el)?[i]:[])};
-          filledRows.set(row.box,{key:signature(row),token,...value});
+          filledRows.set(row.box,{key:signature(row),token,manual:true,...value});
         }
         deferredRows.delete(row.box);
         retryable.delete(row.box);
@@ -1363,9 +1722,22 @@
       }
       return true;
     }
+    if (action==='retrySync') {
+      const page=quizPage();
+      if (page.sheet?.key!==payload.key || page.sheet.receipt || page.q || !page.sheet.syncIssue) return false;
+      const row=page.rows[page.sheet.syncIssue.row-1],saved=row && filledRows.get(row.box);
+      const index=page.sheet.syncIssue.slot-1;
+      if (!saved || saved.token!==token || saved.key!==signature(row) || !saved.owned[index] ||
+          saved.reopened || !['empty','sync','editor'].includes(saved.failed?.problem)) return false;
+      const current=fieldText(row.fields[index]);
+      if (current && current!==saved.values[index]) return false;
+      saved.reopened=true;saved.retried.delete(index);
+      deferredRows.delete(row.box);
+      return true;
+    }
     if (action==='saveDraft') {
       const {sheet,leaves,submit}=quizPage();
-      if (sheet?.key!==payload.key || !sheet.pending || sheet.receipt || !submit) return false;
+      if (sheet?.key!==payload.key || !(sheet.pending || sheet.unreadable || sheet.missing) || sheet.receipt || !submit) return false;
       const form=submit.closest('form,.workArea,.mark_table');
       if (!form || !leaves.every(box=>form.contains(box))) return false;
       const buttons=all(form,'button[type="button"],input[type="button"],a[role="button"]:not([href])').filter(el=>
@@ -1382,7 +1754,7 @@
     if (action==='formulaImage') {
       const q=question();
       if (!q || questionKey(q)!==payload.key) return null;
-      q.box.scrollIntoView({block:'center',behavior:'instant'});
+      if (!await bring(q.box,'center')) return null;
       const data=await formulaImage(q,payload.layout);
       const current=data && question();
       return current && questionKey(current)===payload.key?data:null;
@@ -1427,18 +1799,27 @@
       const marker=all(document,'.ans-job-icon,[data-task-state]').find(el=>visible(el) && pointState(el)!=='done');
       const box=marker?.closest('.ans-attach-ct,[data-task-state]') || marker;
       if (!box) return false;
-      box.scrollIntoView({block:'nearest'});return true;
+      return bring(box);
     }
     if (action==='revealQuestion') {
       const page=quizPage(),el=page.leaves?.[payload.row-1];
       const issue=page.sheet?.issues?.find(item=>item.row===payload.row);
       if (!el || page.sheet.key!==payload.key || !issue) return false;
-      el.scrollIntoView({block:'center',behavior:'instant'});
+      if (!await bring(el,'center')) return false;
+      if (payload.recover && el.isConnected && !handsOn() && !needsUser() && token===sessionToken) {
+        const retry=buttons(el).filter(b=>enabledButton(b) && !b.closest('a[href],[role="dialog"]') &&
+          !b.matches('button:not([type]),[type=submit]') && /^(重新加载题目|重试加载|重新加载编辑器|重新加载选项)$/.test(text(b)));
+        if (retry.length===1) {retry[0].click();return true;}
+        if (payload.allowGuess && nativeChoices(el,issue.reason)) {
+          recoveredChoices.set(el,sessionToken);
+          return true;
+        }
+      }
       if (issue.type==='填空题' && ['fields','editor'].includes(issue.reason)) {
         const until=Date.now()+2600;
         for (const slot of numberedSlots(el)) {
           if (!el.isConnected || token!==sessionToken || Date.now()>=until || needsUser()) break;
-          if (!activatedSlots.has(slot.group)) await openSlot(slot,until);
+          if (!activatedSlots.has(slot.group) || payload.recover && !currentField(slot)) await openSlot(slot,until);
         }
       }
       return true;
@@ -1448,19 +1829,18 @@
       if (!page.sheet || (!page.sheet.ready && !page.sheet.pending) || !page.sheet.missing || page.sheet.receipt) return false;
       const last=all(document,quizSelector).filter(visible).at(-1);
       if (!last) return false;
-      if (last.getBoundingClientRect().top>innerHeight) last.scrollIntoView({block:'start'});
+      if (last.getBoundingClientRect().top>innerHeight && !await bring(last)) return false;
       let pane=last.parentElement;
       while (pane && !(pane.scrollHeight>pane.clientHeight && /auto|scroll/.test(getComputedStyle(pane).overflowY))) pane=pane.parentElement;
       pane=pane || document.scrollingElement;
-      pane?.scrollBy({top:pane.clientHeight,behavior:'instant'});
-      return true;
+      return pane?glide([[pane,pane.clientHeight]],true):false;
     }
     if (action==='footer') {
       const lastTask=all(document,'.ans-attach-ct,.ans-job-icon,[data-task-state],.TiMu,.questionLi,fieldset').filter(visible).at(-1);
-      if (lastTask) lastTask.scrollIntoView({block:'end'});
       const nav=navigation();
-      scrollCourseEnd(nav);
-      if (nav.explicit) nav.next.scrollIntoView({block:'nearest',behavior:'instant'});
+      if (lastTask && !await bring(lastTask)) return false;
+      if (!await scrollCourseEnd(nav)) return false;
+      if (nav.explicit) return bring(nav.next);
       return true;
     }
     if (action==='turnPage') {
@@ -1479,7 +1859,7 @@
       const el=readers().find(el=>id(el)===payload.key);
       if (!el) return false;
       const distance=Math.max(1,Math.round(el.clientHeight*1.8/(payload.seconds||8)));
-      el.scrollBy({top:distance,behavior:'smooth'});return true;
+      return glide([[el,distance]],true);
     }
     if (action==='confirmSheet') {
       const confirm=submitConfirmation().button;
@@ -1487,10 +1867,18 @@
       confirm.click();
       return true;
     }
+    if (action==='retakeSheet') {
+      const failure=failedAttempt();
+      if (!failure?.button || id(failure.button)!==payload.button || id(failure.box)!==payload.id ||
+          !navigator.onLine || handsOn() || needsUser()) return false;
+      failure.button.click();
+      return true;
+    }
     if (action === 'sheet' || action==='revealSheet') {
       const page=quizPage(), target=payload.submit?page.submit:page.nextQuestion;
+      if (payload.rejection && rejectedSubmission()!==payload.rejection) return false;
       if (!page.sheet?.ready || page.sheet.key!==payload.sheet || page.sheet.receipt || !target || id(target)!==payload.key) return false;
-      target.scrollIntoView({block:'center'});
+      if (!animate()) target.scrollIntoView({block:'center',behavior:'instant'});
       if (action==='sheet' && !page.sheet.missing) target.click();
       return true;
     }
@@ -1511,7 +1899,7 @@
       if (panes.some(el=>el.scrollTop+el.clientHeight<el.scrollHeight-2)) return false;
       if (navigationPage.q && !navigationPage.sheet?.receipt) return false;
       if (nav.next && nav.chapter===payload.chapter && doc===payload.doc && clear) {
-        nav.next.scrollIntoView({block:'center'});
+        if (!animate()) nav.next.scrollIntoView({block:'center',behavior:'instant'});
         if (action==='next') nav.next.click();
         return true;
       }
@@ -1546,7 +1934,7 @@
         deferredRows.set(q.box,signature(q));
         if (payload.retryable) retryable.set(q.box,sessionToken);
         else retryable.delete(q.box);
-        q.box.scrollIntoView({block:'center'});
+        await bring(q.box,'center');
         return 'review';
       }
       const skip=payload.canSkip && !q.choices.some(c=>checked(c.el)) &&
@@ -1554,20 +1942,33 @@
       if (skip) {skip.click();return 'skipped';}
       return 'review';
     }
-    if (action === 'answer') {
-      const q = question();
+    if (action==='restoreChoice' || action==='answer') {
+      let q;
+      if (action==='restoreChoice') {
+        const page=quizPage();
+        if (page.sheet?.key!==payload.sheet || page.receipt || failedAttempt() || !navigator.onLine) return false;
+        q=page.rows[payload.row];
+        const current=attemptRow(q);
+        if (!current?.size || current.tag!==payload.tag || current.selected.join(',')!==payload.before.join(',') ||
+            findButton(q.box,sheetSubmitPattern)) return false;
+        q.row=payload.row;q.recheck=true;
+        payload.key=questionKey(q);
+      } else q=question();
       if (!q || questionKey(q)!==payload.key || (submitted && submitted===payload.attempt)) return false;
+      if (payload.resumeTag!=null && (userEdits.has(q.box) || rowTag(q)!==payload.resumeTag || q.fields?.some(el=>fieldText(el)) ||
+          q.choices.some(c=>checked(c.el)) || q.recheck || findButton(q.box,sheetSubmitPattern))) return 'changed';
       if (q.fields) return fillBlank(q,payload,token);
       if (!Array.isArray(payload.indices) || !payload.indices.length ||
           (!q.multi && payload.indices.length!==1) ||
           payload.indices.some(i=>!Number.isInteger(i) || i<0 || i>=q.choices.length)) return false;
       if (payload.keep) {
         if (q.row===undefined || !q.choices.every((c,i)=>checked(c.el)===payload.indices.includes(i))) return 'changed';
-        filledRows.set(q.box,{key:signature(q),indices:payload.indices,token});
+        filledRows.set(q.box,{key:signature(q),indices:payload.indices,token,
+          weak:action==='restoreChoice'?payload.weak:q.recheck?1:0,manual:action==='restoreChoice'?payload.manual:!q.recheck});
         return 'preserved';
       }
       if (!q.recheck && q.choices.some(c=>checked(c.el))) return 'changed';
-      if (q.row!==undefined) q.box.scrollIntoView({block:'center'});
+      if (!animate() && q.row!==undefined) q.box.scrollIntoView({block:'center',behavior:'instant'});
       if (q.multi && q.recheck) {
         q.choices.forEach(({el,label},i)=>{
           if (checked(el) && !payload.indices.includes(i)) (active(el)?el:label).click();
@@ -1576,12 +1977,13 @@
       for (const i of payload.indices) {
         const {el,label} = q.choices[i];
         if (!checked(el)) (active(el) ? el : label).click();
+        accent(label || el.closest('label') || el,Math.min(300,payload.indices.indexOf(i)*90));
       }
       if (!q.box.isConnected || !visible(q.box)) { submitted=payload.attempt; return 'auto'; }
       if (q.choices.some(({el},i)=>checked(el)!==payload.indices.includes(i))) return 'unselected';
       if (q.row!==undefined) {
         const localSubmit=findButton(q.box,sheetSubmitPattern);
-        filledRows.set(q.box,{key:signature(q),indices:payload.indices,token,
+        filledRows.set(q.box,{key:signature(q),indices:payload.indices,token,weak:payload.weak,manual:payload.manual,
           retryToken:payload.random && !q.recheck && !localSubmit?sessionToken:null});
         if (localSubmit) {localSubmit.click();return 'submitted';}
         return 'filled';

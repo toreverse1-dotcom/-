@@ -37,7 +37,7 @@ module.exports=async({page,panel,site,tab,w,send,view})=>{
   await panel.locator('#strictReview:enabled').waitFor();
   assert.equal(await panel.locator('#strictReview').isChecked(),false);
   await panel.locator('#strictReview').check();
-  await panel.locator('#randomFallback').waitFor({state:'hidden'});
+  await panel.locator('#randomFallback:enabled').uncheck();
   assert.equal(await send('save',{...await send('settings'),bankText:''}),true);
   assert.equal((await send('settings')).strictReview,true);
   await w.evaluate(()=>{
@@ -128,11 +128,11 @@ module.exports=async({page,panel,site,tab,w,send,view})=>{
   }
   await panel.locator('#strictReview').uncheck();
   await panel.locator('#randomFallback:enabled').waitFor();
-  assert.equal((await send('settings')).randomFallback,true);
+  assert.equal((await send('settings')).randomFallback,false);
   await panel.locator('#answerMode').selectOption('precision');
   await panel.locator('#answerMode:enabled').waitFor();
   assert.equal((await send('settings')).answerMode,'precision');
-  assert(await panel.locator('#randomFallback').isHidden());
+  assert(!await panel.locator('#randomFallback').isChecked());
   await page.goto(site+'/work');
   await page.evaluate(()=>{
     const fill=n=>'<section class="mark_item"><div class="mark_name">'+n+'【填空题】请填写代号 ___</div>'+
@@ -167,6 +167,11 @@ module.exports=async({page,panel,site,tab,w,send,view})=>{
   assert.equal(held.state.answerTrace.length,24);
   assert.equal(await page.locator('input:checked').count(),22);
   await page.locator('input[name=r5]').fill('手填');
+  // Since 0.9.2, a focused user editor owns the page. Let the real handoff
+  // expire before aging the inactivity timer for this separate stall test.
+  await view(v=>v.state?.handoff);
+  await page.locator('input[name=r5]').blur();
+  await view(v=>!v.state?.handoff && v.state?.reviewPage?.manualRows?.includes(5),16);
   await w.evaluate(async()=>{
     const k='state.'+(await chrome.storage.local.get('run')).run.token;
     const s=(await chrome.storage.local.get(k))[k];

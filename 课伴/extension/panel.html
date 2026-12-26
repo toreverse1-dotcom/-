@@ -2,10 +2,10 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>课伴 · 连续学习助手</title><link rel="stylesheet" href="panel.css">
+  <title>课伴 · 0.9.4 连续学习</title><link rel="stylesheet" href="panel.css">
 </head>
 <body>
-  <header><span class="mark" aria-hidden="true">▶</span><h1>课伴</h1><span class="subtitle">连续学习助手</span></header>
+  <header><span class="mark" aria-hidden="true">▶</span><h1>课伴</h1><span class="subtitle">0.9.4 连续学习</span></header>
   <main>
     <section class="session"><h2 id="platform">课程状态</h2><p id="status" role="status">读取中…</p>
       <div id="counts"></div><button id="start" class="primary">开始无人值守</button><button id="stop" hidden>停止自动操作</button>
@@ -21,6 +21,8 @@
       <label>视频倍速<select id="speedLimit"></select></label>
       <label>自动翻阅课件<input type="checkbox" id="autoRead"></label>
       <label>翻阅速度<select id="readSeconds"></select></label>
+      <label>前台平滑动效<input type="checkbox" id="motion"></label>
+      <small>滚动、点击或输入时自动让出操作，停手约 6 秒并退出编辑框后继续。长时间手动操作请点「停止自动操作」。</small>
       <small id="playbackHint" role="status"></small>
     </fieldset>
     <section class="quizMode">
@@ -31,8 +33,9 @@
         <option value="precision">高准确 · 独立验算</option>
         <option value="custom">自定义</option>
       </select></label>
-      <div id="strictRow" hidden><label for="strictReview">双重复核，冲突时暂缓提交<input id="strictReview" type="checkbox"></label></div>
-      <div id="fallbackRow" hidden><label for="randomFallback">无结果先随机补选，复答后提交<input id="randomFallback" type="checkbox" checked></label></div>
+      <div id="strictRow" hidden><label for="strictReview">双重复核<input id="strictReview" type="checkbox"></label></div>
+      <div id="fallbackRow" hidden><label for="randomFallback">无答案时补答，未达标时尝试重做<input id="randomFallback" type="checkbox" checked></label>
+        <small>优先采用候选。没有候选时随机选项或填 1–9。网站允许时最多重做 3 次，可能消耗作答次数。</small></div>
       <small id="answerHint" role="status">读取密钥设置中…</small>
     </section>
     <nav><button id="reports">卡顿报告</button><button id="knowledge">故障知识库</button><button id="sports">云运动进度</button></nav>
@@ -94,7 +97,7 @@
         <button>保存设置</button>
       </form>
     </details>
-    <footer>选择题和填空题核对完成后会尝试提交。填空题无有效答案时留空待复查。</footer>
+    <footer>提交前回读全卷。关闭补答后，无有效答案的题留空待复查。</footer>
   </main>
   <script type="module" src="panel.js"></script>
 </body></html>

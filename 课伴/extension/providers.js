@@ -189,6 +189,9 @@ export async function answerQuestion(q,prefs,signal,read=readKey) {
       outcome:result.blocked?'budget':result.code===429?'busy':result.error?'failed':'valid'});
     if (signal?.aborted) break;
     if (!result.indices && !result.values) {notes.push(label+' '+result.error);continue;}
+    // Keep only parsed candidates in this local request. Never send them to
+    // the next reviewer, and never keep their reasoning or raw model output.
+    prefs.onCandidate?.({indices:result.indices,values:result.values,verified:!!result.check});
     notes.push(label+(result.notice?'（'+result.notice+'）':''));
     if (strict && !first) {
       first=result;firstProvider=name;

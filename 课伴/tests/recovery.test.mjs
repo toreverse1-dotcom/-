@@ -10,9 +10,9 @@ const stuck={lessons:1,answers:0,done:0,total:1,remaining:1,videos:[{ended:false
 const choices=['play','locate','wait'];
 
 test('playback preferences accept only the listed rates, intervals and explicit manual mode',()=>{
-  assert.deepEqual(playbackPrefs(),{speedLimit:16,autoRead:true,readSeconds:8});
+  assert.deepEqual(playbackPrefs(),{speedLimit:16,autoRead:true,readSeconds:8,motion:true});
   for (const speedLimit of [0,1,1.25,1.5,1.75,2,16]) {
-    const saved={speedLimit,autoRead:false,readSeconds:60};
+    const saved={speedLimit,autoRead:false,readSeconds:60,motion:false};
     assert.deepEqual(playbackPrefs(saved),saved);
   }
   assert.deepEqual(playbackPrefs({speedLimit:-2,readSeconds:0,autoRead:'false'}),playbackPrefs());

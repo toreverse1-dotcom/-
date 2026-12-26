@@ -8,7 +8,7 @@ const src=path.resolve(__dirname,'../extension');
 const site='https://course.chaoxing.com';
 const other='https://lesson.chaoxing.com';
 const edge=process.argv.includes('--edge');
-const flow=['quiz','release','fixes','stability','mixed','formula','sections','report61','accuracy','permutations','review'].find(name=>process.argv.includes('--'+name));
+const flow=['quiz','release','fixes','stability','mixed','formula','sections','report61','accuracy','permutations','review','fallback','continuity'].find(name=>process.argv.includes('--'+name));
 const background=process.argv.includes('--background') || !!flow;
 const domestic=process.argv.includes('--domestic');
 const chromeExe=edge?path.join(process.env['ProgramFiles(x86)'],'Microsoft/Edge/Application/msedge.exe'):

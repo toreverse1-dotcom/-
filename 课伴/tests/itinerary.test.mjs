@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {survey,audit,markPart,nextEmptyRetry} from '../extension/itinerary.js';
-import {paperRef,acceptsReceipt,trackPapers} from '../extension/progress.js';
+import {survey,audit,markPart,nextEmptyRetry,queueTasks,reconcileTasks,registerVisit} from '../extension/itinerary.js';
+import {paperRef,acceptsReceipt,receiptEvidence,trackPapers} from '../extension/progress.js';
 import {observe} from '../extension/diagnostics.js';
 
 const row=(key,remaining=0,locked=false)=>({key:String(key),remaining,done:remaining===0,locked,target:'handle-'+key});
@@ -74,24 +74,32 @@ test('模拟 24 小时、120 节和断点恢复，跳过的 12 节全部回补�
     const skip=i%10===0;
     if(!skip) rows[i]=row(i+1);
     const f=view(rows,i+1);
+    f.jobs=[{id:'media',kind:'video',done:!skip},{id:'paper',kind:'work',done:!skip}];
     for(let t=0;t<720;t+=30) {
       ctx=survey(s,[f]);
       const sample={lessons:i,readers:[],videos:[{second:t}],done:0,total:1};
       assert.equal(observe(s,sample,(i*720+t)*1000,90),false);
     }
+    if(skip) queueTasks(s,[f],'task','section '+i,i*720000);
     markPart(s,ctx,skip?'deferred':'done');
     if(i%20===0)s=JSON.parse(JSON.stringify(s));
   }
   const order=[];
+  assert.equal(s.queue.length,24);
   while(audit(ctx).target){
     assert(order.length<12);
     const n=Number(audit(ctx).target.key);
     order.push(n);
     rows[n-1]=row(n);
-    ctx=survey(s,[view(rows,n)]);
+    registerVisit(s,String(n));
+    const back=view(rows,n);
+    back.jobs=[{id:'paper',done:true},{id:'media',done:true}];
+    ctx=survey(s,[back]);
+    reconcileTasks(s,[back]);
     markPart(s,ctx,'done');
   }
   assert.equal(new Set(order).size,12);
+  assert.equal(s.queue.length,0);
   assert.equal(s.watch.trail.length,30);
   assert.equal(audit(ctx).verified,120);
 });
@@ -106,6 +114,56 @@ const source={frame:7,doc:'old',ancestry:[0,1],origin:'https://course.example',p
   sheet:{key:'old:1',pending:1,count:3}};
 const submission={frame:'old',scope:['old','top'],prior:['before'],key:'old:1',until:90000,ref:paperRef(source)};
 const result={...source,doc:'new',sheet:{key:'new:1',receipt:true,resultView:true},receiptId:'new:ok'};
+const task={doc:'cards',node:'cards:2',id:'quiz27',pending:true,done:false};
+const submitted=()=>({confirmPhase:'sent',awaitingSheet:true,submittedSheet:{...submission,
+  top:'top',task,frameId:source.frame,origin:source.origin,ancestry:source.ancestry,part:2}});
+const top={doc:'top',frame:0,part:{index:2},ancestry:[],progress:{remaining:1}};
+const cards={doc:'cards',frame:2,ancestry:[0],progress:{total:1,done:1},jobs:[{...task,pending:false,done:true}]};
+const graded={...result,path:'/graded',task:cards.jobs[0]};
+test('63/64 成绩页换址、丢失作业编号，整节仍剩一个任务点，也能核实本卷',()=>{
+  assert.equal(receiptEvidence(submitted(),[top,cards,graded],180000),'grade');
+  for (const change of [{path:'/graded?workId=28'},{origin:'https://other.example'},{ancestry:[0,2]},
+    {task:{node:'cards:3'}},{attemptOpen:true},{receiptId:'before'},{sheet:null},{partial:true}]) {
+    assert(!receiptEvidence(submitted(),[top,cards,{...graded,...change}],180000));
+  }
+});
+test('独立任务图标要配合原位置的同源新成绩页，不能单独作为回执',()=>{
+  const state=submitted();
+  state.submittedSheet.task=null;
+  state.submittedSheet.singlePoint=cards.doc;
+  assert.equal(receiptEvidence(state,[top,cards,graded],91000),'grade');
+  for (const change of [{frame:8},{path:'/work?workId=29'},{origin:'https://else.example'},{receiptId:'before'}])
+    assert(!receiptEvidence(state,[top,cards,{...graded,...change}],91000));
+  assert(!receiptEvidence(state,[top,cards],1000000));
+  assert(!receiptEvidence(state,[top,cards,{...result,doc:source.doc,path:'/work?workId=28'}],1000000));
+});
+test('任务框卸载后连续核对原任务，漏读或中途变回待完成重新计时',()=>{
+  const state=submitted();
+  const unloaded={...cards,jobs:[{...cards.jobs[0],id:null}]};
+  const check=(now,frame=unloaded)=>receiptEvidence(state,[top,frame],now);
+  assert(!check(0));
+  assert(!check(3000,{...cards,unreadChild:true}));
+  assert(!check(5000));
+  assert(!check(8000,{...cards,jobs:[task]}));
+  assert(!check(9000));
+  assert(!check(11999));
+  assert.equal(check(12000),'task');
+});
+test('目录或别的任务完成、原题框仍可编辑、未确认及缺页均不解锁',()=>{
+  for (const frames of [[top], [top,{...cards,jobs:[{...cards.jobs[0],id:'other'}]}],
+      [top,{...cards,jobs:cards.jobs.concat(cards.jobs)}],[{...top,part:{index:3}},cards],
+      [top,{...cards,partial:true}],[top,{...cards,probe:{loading:true}}],[top,{...cards,dialogState:'warning'}],
+      [top,cards,{...source,task}],[top,cards,{frame:8,task,maskedPaper:true}]]) {
+    const state=submitted();
+    assert(!receiptEvidence(state,frames,1000));
+    assert(!receiptEvidence(state,frames,3600000));
+  }
+  for (const phase of ['waiting','warning','disabled','unknown','expired']) {
+    const state={...submitted(),confirmPhase:phase};
+    assert(!receiptEvidence(state,[top,cards],1000));
+    assert(!receiptEvidence(state,[top,cards],3600000));
+  }
+});
 test('第 91 秒仍接收同一份交卷回执，不放行旧提示或无关弹窗',()=>{
   const received={...source,receiptId:'ok',sheet:{key:'old:1',receipt:true}};
   for (const ms of [89000,91000,3600000]) assert(acceptsReceipt(submission,[received],ms));

@@ -78,9 +78,12 @@ function facts(record) {
   if (s.footerPending) rows.push('内容已结束，优先尝试进入下一节');
   if (s.offline) rows.push('浏览器离线');
   if (s.login) rows.push('检测到登录页');
-  if (s.questions || s.pendingAnswer || s.awaiting) rows.push('本页练习　'+s.questions+' 题，待识别 '+s.missing+' 题',
-    '提交回执　'+(s.receipt?'已收到':'未发现'));
+  if (s.questions || s.pendingAnswer || s.awaiting) rows.push('本页练习　'+s.questions+' 题，待识别 '+s.missing+' 题');
+  if (s.questions || s.pendingAnswer || s.awaiting || s.receipt) rows.push('提交回执　'+
+    (s.receiptProof==='task'?'确认提交后原任务点已完成':s.receiptProof==='grade'?'已核对本卷成绩和作答记录':s.receipt?'已收到':'未发现'));
   if (s.confirmation) rows.push('提交确认　'+s.confirmation);
+  if (s.queued) rows.push('待回补任务　'+s.queued+' 项');
+  if (s.wait) rows.push('当前步骤　'+s.wait.name+' · 检查 '+s.wait.tries+' 次'+(s.wait.holding?' · 保留现场继续监测':''));
   if (s.deferred) rows.push('答案待复查　'+s.deferred+' 题');
   for (const item of s.issues || []) {
     const reason=questionProblem(item);

@@ -8,9 +8,54 @@ export function answerPolicy(q,p) {
   if (!p.answerAI || !['quick','balanced','precision'].includes(p.answerMode)) return {...p};
   const precision=p.answerMode==='precision';
   const complex=q.blanks || q.hasPictures || q.multi || /行列式|矩阵|方程|排列|概率|积分|导数|求值|计算|不正确|错误的/.test(q.stem);
-  return {...p,randomFallback:p.answerMode==='quick',arbitrate:precision,
+  return {...p,randomFallback:p.answerMode==='quick' && p.randomFallback!==false,arbitrate:precision,
     strictReview:precision || (p.answerMode==='balanced' && !!complex),
     visionFirst:p.answerMode==='balanced' && !!q.hasPictures};
+}
+// Last resort after the normal solving/review pass. Never reinterpret a missing
+// control as an option or change a user's selection.
+export function lastAnswer(q,candidates=[]) {
+  if (q.truncated || q.complete || q.chosen?.length || q.recheck || q.repair) return;
+  const count=q.blanks || q.options?.length;
+  if (!Number.isInteger(count) || count<(q.blanks?1:2) || count>12) return;
+  const options=candidates.filter(a=>q.blanks?
+    a.values?.length===count && a.values.every(v=>typeof v==='string' && v.trim() && v.length<=180):
+    a.indices?.length && (q.multi?a.indices.length>=2:a.indices.length===1) &&
+      a.indices.every(i=>Number.isInteger(i) && i>=0 && i<count) && new Set(a.indices).size===a.indices.length);
+  const pick=options.find(a=>a.verified) || options[Math.floor(Math.random()*options.length)];
+  if (pick) return {indices:pick.indices || [],values:pick.values,kind:'候选补答',source:'未达复核标准，采用已有候选',low:true};
+  if (q.blanks) return {indices:[],values:Array.from({length:count},()=>String(1+Math.floor(Math.random()*9))),
+    kind:'随机补空',source:'没有有效候选，仅补空白处',random:true};
+  return randomSelection(q,'没有有效候选，按已识别选项补答');
+}
+
+// Keep each failed submission as a set of indices, never as question/answer
+// text. Try the next untested alternative for one low-confidence row at a time.
+export function nextAttempt(rows,history=[]) {
+  if (!rows?.length || history.length>=3) return;
+  const candidates=rows.map((r,i)=>({r,i})).filter(({r})=>r && r.size>=2 && r.size<=12 &&
+    r.selected?.length && r.correct!==true && r.weak && !r.manual);
+  candidates.sort((a,b)=>Number(b.r.correct===false)-Number(a.r.correct===false) ||
+    a.r.weak-b.r.weak || a.i-b.i);
+  for (const {r,i} of candidates) {
+    const seen=new Set([...history.map(attempt=>attempt[i]?.join(',')),r.selected.join(',')]);
+    if (r.published?.length && !seen.has(r.published.join(','))) return {index:i,indices:r.published,published:true};
+    for (let n=1;n<=(r.multi?(1<<r.size)-1:r.size);n++) {
+      const indices=r.multi?Array.from({length:r.size},(_,j)=>j).filter(j=>n & (1<<j)):
+        [(r.selected[0]+n)%r.size];
+      if (r.multi && indices.length<2 || seen.has(indices.join(','))) continue;
+      return {index:i,indices};
+    }
+  }
+}
+
+// Some retakes reshuffle the questions. Restore only a one-to-one match.
+export function attemptOrder(original,current) {
+  if (!original?.length || current?.length!==original.length || original.some(r=>!r) || current.some(r=>!r)) return;
+  if (current.every((r,i)=>r.tag===original[i].tag)) return current.map((_,i)=>i);
+  const positions=new Map(original.map((r,i)=>[r.tag,i]));
+  const order=current.map(r=>positions.get(r.tag));
+  if (positions.size===original.length && !order.includes(undefined) && new Set(order).size===order.length) return order;
 }
 // Called only after the configured models have failed on a complete question.
 export function randomSelection(q,source) {
