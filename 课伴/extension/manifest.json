@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "课伴 · 连续学习助手",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "自动播放、翻阅课件并跳过已完成章节。支持选择题、多空填空题、卡顿排查和本机报告。",
   "permissions": ["activeTab", "scripting", "storage", "alarms"],
   "host_permissions": [

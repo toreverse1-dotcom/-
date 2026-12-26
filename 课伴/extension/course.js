@@ -17,7 +17,7 @@
   const navActive = '.posCatalog_active,[aria-current="page"],[aria-current="step"],.chapter-list .active,.catalog .active,.chapter.current';
   const nextPattern = /^(?:下一(?:小节|节|章|讲|课|个视频)|下一个视频|next lesson|next video)[\s›>»→]*$/i;
   const catalogSelector='#coursetree,.posCatalog_select,.chapter-list,.catalog,.posCatalog,.posCatalog_list';
-  const partLabels=/教学内容|自测题|章节测验|课后作业|教学课件|课前预习|随堂练习|课后练习|课后测试|学习资料|拓展阅读/;
+  const partLabels=/教学内容|自测题|章节测验|课后作业|教学课件|课前预习|随堂练习|课后练习|课后测试|学习资料|拓展阅读|学习检测|学习测验/;
   // Only numbered course siblings or explicit course tab strips. Never treat
   // the page-number palette in a quiz or the right hand catalog as tabs.
   function subsection() {
@@ -50,7 +50,7 @@
       const i=items.indexOf(marked[0]),adjacent=items[i+1];
       const next=adjacent?.querySelector('button,a,[role="tab"]') || adjacent;
       const label=labels[i].match(partLabels)?.[0];
-      return {index:i+1,count:items.length,label,group,button:canNavigate(next)?next:null};
+      return {index:i+1,count:items.length,label,group,items,button:canNavigate(next)?next:null};
     }
     return null;
   }
@@ -87,13 +87,31 @@
     const skip=forward && canNavigate(explicit)?explicit:directory;
     const alternate=directory!==skip?directory:null;
     const row=current?.closest('.posCatalog_select') || current;
-    const catalogKey=row?.dataset.chapterid || row?.dataset.chapterId || row?.dataset.unitId ||
-      (pos>=0?'row-'+pos:'');
+    const catalogKey=rowKey(row,pos);
     const part=strict && (window===window.top || !/\/(?:work|quiz|video|pdf)\b/i.test(location.pathname))?subsection():null;
     const partFooter=!!explicit && /^(?:下一小节|下一页|下一单元)/.test(text(explicit));
     const local=!!(part || partFooter || (strict && /\/studentstudy\/?$/i.test(location.pathname)));
     return { next, skip, alternate, directory, explicit:!!explicit, last, current, strict,part,partFooter,local,
+      entries:strict && pos>=0 && entries.length?entries:null,
       catalog:catalogKey,chapter:clean(title?.textContent).slice(0,140) };
+  }
+  function rowKey(row,pos) {
+    const key=row?.dataset.chapterid || row?.dataset.chapterId || row?.dataset.unitId ||
+      row?.querySelector('.posCatalog_name')?.getAttribute('data-chapterid');
+    return key && /^[\w-]{1,100}$/.test(key)?key:pos>=0?'row-'+pos:'';
+  }
+  // Return opaque click handles, never directory URLs or course text.
+  function outline(nav) {
+    if (!nav.entries) return;
+    const rows=nav.entries.map((row,i)=>{
+      const link=row.querySelector('.posCatalog_name,a[href],button') || row;
+      const {remaining,catalogDone}=catalogProgress(row);
+      const locked=!!row.closest('.locked,.disabled,[data-locked="true"],[aria-disabled="true"]') ||
+        !!row.querySelector('.icon-lock,.lock,[title="未解锁"],[title="已锁定"]');
+      return {key:rowKey(row,i),remaining,done:catalogDone,locked,
+        target:!locked && canNavigate(link)?id(link):null};
+    });
+    return rows;
   }
   function canNavigate(el) {
     if (!el || !active(el) || el.closest('.disabled,.locked,[disabled],[aria-disabled="true"],[role="dialog"],form')) return false;
@@ -122,18 +140,40 @@
     }
     return 'unknown';
   }
+  function catalogProgress(row) {
+    const counter=row?.querySelector('.orangeNew,[data-remaining]');
+    const count=row?.getAttribute('data-remaining') ?? counter?.getAttribute('data-remaining') ??
+      (counter?text(counter):row?.querySelector('.jobUnfinishCount')?.value);
+    const remaining=count!=null && /^\d+$/.test(count.trim()) ? Number(count) : counter?.matches('.orangeNew')?1:null;
+    const doneSelector='.greenNew,.icon_Completed,.icon-completed,.icon-yiwancheng,.posCatalog_completed,[data-completed="true"],[title="已完成"],[aria-label="已完成"]';
+    const catalogDone=remaining===0 || (remaining==null && !!row && (row.matches(doneSelector) ||
+      !!row.querySelector(doneSelector) || all(row,'i,span,em').some(el=>visible(el) && /^[✓✔√]$/.test(text(el)))));
+    return {remaining,catalogDone};
+  }
   function progress(nav) {
     const markers=all(document,'.ans-job-icon,[data-task-state],.ans-attach-ct.ans-job-finished')
       .filter(el=>!el.closest(catalogSelector) && !el.querySelector('.ans-job-icon,[data-task-state]') && visible(el));
     const states=markers.map(pointState);
     const row=nav.current?.closest('.posCatalog_select,[data-remaining]') || nav.current;
-    const counter=row?.querySelector('.orangeNew,[data-remaining]');
-    const count=row?.getAttribute('data-remaining') ?? counter?.getAttribute('data-remaining') ?? (counter && text(counter));
-    const remaining=count!=null && /^\d+$/.test(count.trim()) ? Number(count) : counter?.matches('.orangeNew')?1:null;
-    const doneSelector='.greenNew,.icon_Completed,.icon-completed,.icon-yiwancheng,.posCatalog_completed,[data-completed="true"],[title="已完成"],[aria-label="已完成"]';
-    const catalogDone=remaining===0 || (remaining==null && !!row && (row.matches(doneSelector) ||
-      !!row.querySelector(doneSelector) || all(row,'i,span,em').some(el=>visible(el) && /^[✓✔√]$/.test(text(el)))));
-    return {total:states.length,done:states.filter(x=>x==='done').length,remaining,catalogDone};
+    return {total:states.length,done:states.filter(x=>x==='done').length,...catalogProgress(row)};
+  }
+  function taskList() {
+    return all(document,'.ans-attach-ct,[data-task-state]').flatMap(box=>{
+      if (!visible(box) || box.closest(catalogSelector) || box.querySelector('.ans-attach-ct,[data-task-state]')) return [];
+      const marker=box.querySelector('.ans-job-icon') || box;
+      if (marker===box && !box.matches('.ans-job-finished,[data-task-state]')) return [];
+      const frame=box.querySelector('iframe');
+      let job=box.dataset.jobid || frame?.dataset.jobid;
+      if (!job && frame?.hasAttribute('data')) {
+        try {
+          const d=JSON.parse(frame.getAttribute('data'));
+          job=d.jobid || d._jobid || d.property?.jobid || d.property?._jobid;
+        } catch { /* Optional metadata. Use position when absent. */ }
+      }
+      const kind=frame?.src.match(/\/(video|audio|pdf|ppt|work|quiz|image|document)(?:\/|\.|\?|$)/i)?.[1]?.toLowerCase() ||
+        (box.querySelector('video,audio')?'media':'other');
+      return [{id:job && /^[\w-]{1,100}$/.test(job)?String(job):null,kind,done:pointState(marker)==='done'}];
+    });
   }
   function completedTask(el) {
     for (let node=el;node;node=node.ownerDocument.defaultView?.frameElement) {
@@ -144,6 +184,19 @@
       return pointState(marker || owner)==='done';
     }
     return false;
+  }
+  // Only operate the site's own sequential controls. Respect its dwell time
+  // and disabled states. A counter or an image on its own is not a pager.
+  function timedPage() {
+    if (!/\/readsvr\/book\/mooc\b/i.test(location.pathname)) return;
+    const reader=document.querySelector('#reader');
+    const select=document.querySelector('select#pagejump');
+    if (!visible(reader) || completedTask(reader) || !select?.options.length || select.selectedIndex<0) return;
+    const timing=Number(new URL(location.href).searchParams.get('timing'));
+    const button=all(document,'.readerPager').find(el=>active(el) &&
+      /^(下一页|下页|next|›|→)$/i.test(text(el) || el.title));
+    return {key:id(select),index:select.selectedIndex,count:select.options.length,
+      delay:timing>0 && Number.isFinite(timing)?timing:60,button,select};
   }
   function readers() {
     const roots=new Set();
@@ -1018,7 +1071,7 @@
       key:sheetKey(rows)}};
   }
   const question=()=>quizPage().q;
-  function videos() { return all(document,'video').filter(v=>visible(v) && !completedTask(v)); }
+  function videos() { return all(document,'video,audio[controls],.ans-attach-ct audio').filter(v=>visible(v) && !completedTask(v)); }
   const speedMenus='.vjs-playback-rate,.vjs-playback-rate-menu,.playback-rate,.playback-speed,.speed-list,.speed-menu,.rate-list,.xt_video_player_speed,'+
     '.xgplayer-playbackrate,.prism-setting-speed,.dplayer-setting-speed,.plyr__menu__container [id$="-speed"],[data-speed-menu],'+
     '.vjs-playback-rate-menu-button,.bpx-player-ctrl-playbackrate-menu,.art-setting-playbackRate,.speedList,.rateList,.speedMenu';
@@ -1167,7 +1220,7 @@
     }
     profile=site || {};
     if (!frameVisible()) return null;
-    const panes=readers(),media=videos();
+    const panes=readers(),media=videos(),timed=timedPage();
     const nav=navigation(panes),page=quizPage(media),q=page.q;
     const prompt=checkConfirmation?submitConfirmation():null;
     const {feedback,retry}=quizControls(),resource=resourceRetry();
@@ -1176,12 +1229,14 @@
       dialogState:prompt?.state || undefined,priorButtons:prompt?.seen.length?prompt.seen:undefined,
       receiptId:page.receipt && id(page.receipt),
       ancestry:framePath(),probe:probe(page),local:nav.local,partFooter:nav.partFooter,
+      outline:outline(nav),jobs:taskList(),
+      timed:timed && {key:timed.key,index:timed.index,count:timed.count,delay:timed.delay},
       part:nav.part?{index:nav.part.index,count:nav.part.count,label:nav.part.label,
         target:nav.part.button && id(nav.part.button)}:null,
       href:window===window.top?location.href:undefined,catalog:nav.catalog,
       needsUser:needsUser(),skipTarget:nav.skip && id(nav.skip),altTarget:nav.alternate && id(nav.alternate),
       directory:nav.directory && id(nav.directory),
-      doc, path:location.pathname + location.search, chapter:nav.chapter, next:!!nav.next, explicit:nav.explicit,last:nav.last,strict:nav.strict,mooc:!!profile.next,
+      doc, origin:location.origin,path:location.pathname + location.search, chapter:nav.chapter, next:!!nav.next, explicit:nav.explicit,last:nav.last,strict:nav.strict,mooc:!!profile.next,
       progress:progress(nav),sheet:page.sheet, readers:panes.map(el=>({key:id(el),position:Math.round(el.scrollTop),
         height:el.scrollHeight-el.clientHeight,bottom:el.scrollTop+el.clientHeight>=el.scrollHeight-2})),
       foreground:!document.hidden,offline:!navigator.onLine,privateForm:!!document.querySelector('input[type="password"],[autocomplete="one-time-code"],[autocomplete^="cc-"]'),
@@ -1259,11 +1314,34 @@
         return entry.correct==null?[]:[entry];
       });
     }
-    const navigationPage=['next','part','defer','reveal'].includes(action)?quizPage():null;
+    const navigationPage=['next','part','defer','reveal','revisit','returnPart'].includes(action)?quizPage():null;
     if (navigationPage) {
       const {sheet}=navigationPage;
       if (sheet && !sheet.receipt && (sheet.pending || sheet.unreadable || sheet.missing ||
           !sheet.ready || sheet.hasSubmit || sheet.nextQuestion)) return false;
+    }
+    if (action==='revisit' || action==='returnPart') {
+      const nav=navigation();
+      if (!navigator.onLine || needsUser() || navigationPage.q && !navigationPage.sheet?.receipt ||
+          nav.catalog!==payload.from || (nav.part?.index||0)!==payload.index) return false;
+      let button;
+      if (action==='returnPart') {
+        if (nav.part?.count!==payload.count || payload.part>=payload.index) return false;
+        const item=nav.part.items[payload.part-1];
+        button=item?.querySelector('button,a,[role="tab"]') || item;
+      } else {
+        const rows=outline(nav);
+        const i=rows?.findIndex(r=>r.key===payload.key);
+        if (!(i>=0) || rows[i].locked || rows[i].target!==payload.target ||
+            rows[i].done && !payload.conflict || nav.catalog===payload.key) return false;
+        const entry=nav.entries[i];
+        button=entry.querySelector('.posCatalog_name,a[href],button') || entry;
+        if (id(button)!==payload.target) return false;
+      }
+      if (!canNavigate(button)) return false;
+      button.scrollIntoView({block:'nearest'});
+      button.click();
+      return true;
     }
     if (action==='reviewRows') {
       const {rows,q,sheet}=quizPage();
@@ -1383,6 +1461,18 @@
       const nav=navigation();
       scrollCourseEnd(nav);
       if (nav.explicit) nav.next.scrollIntoView({block:'nearest',behavior:'instant'});
+      return true;
+    }
+    if (action==='turnPage') {
+      const current=timedPage();
+      if (!current || current.key!==payload.key || current.index!==payload.index ||
+          current.count!==payload.count || !navigator.onLine || question()) return false;
+      const {select,index,button}=current;
+      if (button && canNavigate(button)) button.click();
+      else if (active(select) && select.options[index+1] && !select.options[index+1].disabled) {
+        select.selectedIndex=index+1;
+        select.dispatchEvent(new Event('change',{bubbles:true}));
+      } else return false;
       return true;
     }
     if (action === 'read') {

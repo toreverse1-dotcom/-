@@ -19,7 +19,7 @@ export function candidates(frames,autoRead=true) {
       actions.set('play',{frame,data:{key:video.key,recover:true}});
     }
     const reader=frame.readers.find(r=>!r.bottom);
-    if (autoRead && reader && !actions.has('read')) actions.set('read',{frame,data:{key:reader.key}});
+    if (autoRead && reader && !frame.timed && !actions.has('read')) actions.set('read',{frame,data:{key:reader.key}});
     if (frame.sheet?.ready && frame.sheet.missing) actions.set('moreQuestions',{frame});
     if (frame.progress.done<frame.progress.total) actions.set('locate',{frame});
   }

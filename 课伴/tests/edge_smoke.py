@@ -54,7 +54,51 @@ async def verify():
                 from urllib.parse import urlsplit
                 url = urlsplit(r.request.url)
                 path = url.path
-                if path in ("/fault","/recovered"):
+                if path=="/audit":
+                    await r.fulfill(content_type="text/html;charset=utf-8",body="""<div id="coursetree"></div>
+                        <main></main><script>
+                        const root=document.querySelector('#coursetree'),box=document.querySelector('main');
+                        window.historyRows=[]; window.played=0;
+                        function openRow(n){
+                          historyRows.push(n);
+                          root.innerHTML=[1,2,3].map(i=>'<div data-chapterid="'+i+'" class="posCatalog_select '+
+                            (i===n?'posCatalog_active':'')+'"><button class="posCatalog_name" onclick="openRow('+i+')">课节 '+i+
+                            '</button><input type="hidden" class="jobUnfinishCount" value="'+(i===1&&!played?1:0)+'"></div>').join('');
+                          box.innerHTML=n===1?'<div class="prev_ul"><button onclick="show(1)">教学内容</button>'+
+                            '<button onclick="show(2)">教学课件</button></div><article></article>':'已学习';
+                          if(n===1)show(2);
+                        }
+                        function show(i){
+                          document.querySelectorAll('.prev_ul button').forEach((b,j)=>b.classList.toggle('active',j+1===i));
+                          const area=document.querySelector('article');
+                          area.innerHTML=i===1?'<div data-task-state="pending" data-jobid="j1"><audio muted controls src="/clip.wav"></audio></div>':'无任务';
+                          if(i===1)document.querySelector('audio').onended=()=>{
+                            played++;
+                            area.firstChild.dataset.taskState='done';
+                            root.querySelector('input').value=0;
+                          };
+                        }
+                        openRow(3);
+                        </script>""")
+                elif path=="/readsvr/book/mooc":
+                    await r.fulfill(content_type="text/html;charset=utf-8",body="""<div id="reader">阅读</div>
+                        <select id="pagejump"><option>1</option><option>2</option><option>3</option></select>
+                        <i data-task-state="pending">任务点</i>
+                        <script>window.turns=[];document.querySelector('select').onchange=e=>{
+                          turns.push([e.target.selectedIndex,performance.now()]);
+                          if(turns.length===2)document.querySelector('i').dataset.taskState='done';
+                        };</script>""")
+                elif path=="/late":
+                    await r.fulfill(content_type="text/html;charset=utf-8",body="""<iframe src="/work?workId=77"></iframe>
+                       <button class="nextChapter" onclick="window.advanced++">下一节</button>
+                       <script>window.advanced=window.sent=0;</script>""")
+                elif path=="/work":
+                    await r.fulfill(content_type="text/html;charset=utf-8",body=(
+                        '<div role="status">提交成功</div>' if 'result' in url.query else
+                        '<form><fieldset><legend>多选题</legend><label><input type=checkbox>黄</label>'
+                        '<label><input type=checkbox>红</label><label><input type=checkbox>蓝</label></fieldset>'
+                        '<button type="button" onclick="top.sent++">提交</button></form>'))
+                elif path in ("/fault","/recovered"):
                     catalog=''.join(f'<a href="{p}" '+('aria-current="page"' if p==path else '')+f'>{p}</a>' for p in ("/fault","/recovered"))
                     src="/missing.wav" if path=="/fault" else "/clip.wav"
                     await r.fulfill(content_type="text/html;charset=utf-8",body=f'<nav>{catalog}</nav><i data-task-state="pending">任务点</i><video controls muted src="{src}" onended="document.querySelector(\'i\').dataset.taskState=\'done\'"></video><a href="/recovered" class="nextChapter">下一节</a>')
@@ -138,6 +182,49 @@ async def verify():
                 await asyncio.sleep(6)
                 assert page.url.endswith("/fault") and report["run"]["active"] and report["state"]["skipped"],report
                 print("PASS: reload restores the course, broken video with unfinished task stays on the current page")
+                await send({"type":"stop"})
+                await page.goto(SITE+"/audit?courseId=1&chapterId=3")
+                # Browsers can require a real user gesture in the course document for audio.
+                await page.locator("main").click()
+                initial=await worker.evaluate("async id=>(await chrome.tabs.get(id)).autoDiscardable",tabid)
+                assert await send({"type":"start","tab":tabid}) is True
+                assert not await worker.evaluate("async id=>(await chrome.tabs.get(id)).autoDiscardable",tabid)
+                for _ in range(75):
+                    await asyncio.sleep(1)
+                    report=await send({"type":"view"})
+                    if not report["run"]["active"]: break
+                assert not report["run"]["active"],report
+                assert report["state"]["audit"]==dict(unknown=0,locked=0,left=0,verified=3),report
+                assert await page.evaluate("()=>[historyRows,played]")==[[3,1],1],report
+                assert await worker.evaluate("async id=>(await chrome.tabs.get(id)).autoDiscardable",tabid)==initial
+                print("PASS: middle start, directory backfill, earlier tab, audio, final reconciliation and tab preference")
+                await page.goto(SITE+"/late")
+                assert await send({"type":"start","tab":tabid}) is True
+                await page.wait_for_function("window.sent===1",timeout=20000)
+                await worker.evaluate("""async()=>{
+                  const db=chrome.storage.local, key='state.'+(await db.get('run')).run.token;
+                  const s=(await db.get(key))[key];
+                  s.submittedSheet.until=Date.now()-10000;
+                  await db.set({[key]:s});
+                }""")
+                await page.evaluate("document.querySelector('iframe').src='/work?workId=78&result=1'")
+                await asyncio.sleep(5)
+                report=await send({"type":"view"})
+                assert report["state"]["paperOpen"] and await page.evaluate("window.advanced===0 && window.sent===1"),report
+                await page.evaluate("document.querySelector('iframe').src='/work?workId=77&result=1'")
+                await page.wait_for_function("window.advanced===1",timeout=15000)
+                report=await send({"type":"view"})
+                assert await page.evaluate("window.sent===1") and not report["state"]["paperOpen"],report
+                await send({"type":"stop"})
+                print("PASS: replaced worksheet, ignored unrelated result, accepted matching late receipt without resubmitting")
+                await page.goto(SITE+"/readsvr/book/mooc?timing=2")
+                await send({"type":"playback","autoRead":True,"speedLimit":2,"readSeconds":1})
+                assert await send({"type":"start","tab":tabid}) is True
+                await page.wait_for_function("turns.length>=2",timeout=20000)
+                turns=await page.evaluate("window.turns")
+                assert [v[0] for v in turns]==[1,2] and turns[0][1]>=2000 and turns[1][1]-turns[0][1]>=2000,turns
+                await send({"type":"stop"})
+                print("PASS: timed reader advances in order, respecting page duration")
             finally:
                 await ctx.close()
 

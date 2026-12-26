@@ -92,7 +92,7 @@ async function refresh() {
   const hint=(priority?'任务点同步最多等 15 秒 · ':'')+'一般卡顿 '+seconds+' 秒后'+(screen?'尝试截图并记录':'保存记录');
   $('monitor').textContent=run?.active && watch?.warning ? watch.warning :
     run?.active && watch?.reported ? '已保存报告 · '+watch.note : hint;
-  $('status').textContent=run?.active?(state?.status||'正在启动'):run?(state?.status?.startsWith('已到')?state.status:'自动操作已停止'):'尚未启动';
+  $('status').textContent=run?.active?(state?.status||'正在启动'):run?(/^已(?:到|核实|复查)/.test(state?.status)?state.status:'自动操作已停止'):'尚未启动';
   if (run?.active && tab?.id!==owner) $('status').textContent+='（其他课程标签页）';
   const c=state?.counts;
   if (run?.active && state?.manualReading) {
@@ -117,6 +117,7 @@ async function refresh() {
     (c.reviewed?'　双重复核 '+c.reviewed+' 题':'')+
     (c.rechecked?'　已复答 '+c.rechecked+' 题':'')+(c.review?'　待复查 '+c.review+' 题':''):'打开课程播放页，然后开始学习。';
   if (state?.grades?.length) $('counts').textContent+='　'+gradeSummary(state.grades).join(' · ');
+  if (state?.route?.visits) $('counts').textContent+='　回补尝试 '+state.route.visits+' 次';
   $('historyTitle').textContent='运行记录'+(state?.skipped?.length?' · 待复查 '+state.skipped.length+' 项':'');
   $('stop').hidden=!run?.active;$('start').hidden=!!run?.active && tab?.id===owner;
   $('start').disabled=!origin || starting;

@@ -1,7 +1,8 @@
 import {solve,parseBank,answerPolicy} from './answers.js';
 import {platform} from './platforms.js';
 import {playbackPrefs} from './playback.js';
-import {trackLesson,trackPapers,readyForFooter,completedLesson} from './progress.js';
+import {trackLesson,trackPapers,readyForFooter,completedLesson,paperRef,acceptsReceipt} from './progress.js';
+import {survey,audit,markPart,nextEmptyRetry,bookFrame} from './itinerary.js';
 import {observe,summarize,reportFor,capture,questionProblem,blankStatus} from './diagnostics.js';
 import {storeReport,reportKeys,addPhoto,logRecovery,saveDiagnosis} from './archive.js';
 import {causes,testConnection,freeBusyUntil} from './advisor.js';
@@ -102,12 +103,28 @@ async function owns(tab,url,claim=false) {
   if (!run?.active) return null;
   if (claim && owner===undefined && url===run.url) {
     await session.set({owner:tab});
+    await protectTab(tab);
   } else if (owner!==tab) return null;
   if (!url || !/^https?:/.test(url)) return null;
   const dest=new URL(url);
   const courseId=dest.searchParams.get('courseId') || dest.searchParams.get('courseid');
   if (run.origin!==dest.origin || (run.courseId && courseId && run.courseId!==courseId)) return null;
   return run;
+}
+// This is a per-tab hint. Remember the original preference, including false.
+async function protectTab(tab) {
+  const {pinnedCourse}=await session.get('pinnedCourse');
+  if (pinnedCourse?.tab===tab) return;
+  const info=await chrome.tabs.get(tab).catch(()=>null);
+  if (!info?.autoDiscardable) return;
+  await session.set({pinnedCourse:{tab}});
+  await chrome.tabs.update(tab,{autoDiscardable:false}).catch(()=>{});
+}
+async function releaseTab() {
+  const {pinnedCourse}=await session.get('pinnedCourse');
+  if (!pinnedCourse) return;
+  await chrome.tabs.update(pinnedCourse.tab,{autoDiscardable:true}).catch(()=>{});
+  await session.remove('pinnedCourse');
 }
 async function scan(tab,run,state,selection) {
   const target={tabId:tab,...(selection || {allFrames:true})};
@@ -181,7 +198,11 @@ function visibleTree(rows,info) {
     }
     frames.push(f);
     for (const child of f.probe.children) {
-      if (child.role!=='editor') visit([...path,child.i],child.role,done || child.done);
+      if (child.role==='editor') continue;
+      const pathToChild=[...path,child.i];
+      // Finished embedded resources are often unloaded by the site.
+      if ((done || child.done) && !byPath.has(pathToChild.join('.'))) continue;
+      visit(pathToChild,child.role,done || child.done);
     }
   }
   visit([],'main');
@@ -318,7 +339,7 @@ async function checkProgress(tab,run,s,frames) {
     s.watch.retryAt=now+60000;
   }
   // Keep the diagnostic, never run a navigation/reload policy on unsaved work.
-  if (protectedPage || frames.some(f=>f.partial)) return;
+  if (protectedPage || frames.some(f=>f.partial) || s.auditWait>Date.now() || abandoned.has(run)) return;
   // A legitimate countdown may outlast the shortest configured stall threshold.
   if (s.submitIntent?.until>now && s.confirmPhase==='disabled') return;
   if (fast || s.recovery || now-s.watch.since>=(run.threshold || defaults.threshold)*1000) {
@@ -349,7 +370,7 @@ async function recover(tab,run,s,frames,sample,fast,photo) {
   if (previous && previous.before.lessons!==sample.lessons) {
     cancelAnalysis(run.token);
     if (previous.skipAt) {
-      const label=previous.label+' · 卡顿后转至后续课节，待复查';
+      const label=previous.deferredLabel || previous.label+' · 卡顿后转至后续课节，待复查';
       s.skipped=[...new Set([...s.skipped,label])].slice(-100);
       const history=(await local.get(previous.historyKey))[previous.historyKey] || {};
       history.skips=(history.skips||0)+1;
@@ -480,6 +501,13 @@ async function recover(tab,run,s,frames,sample,fast,photo) {
   const target=part?(usePart?part:footer):frames.find(f=>f.frame===0 && f.skipTarget) ||
     frames.find(f=>f.skipTarget && (f.chapter || f.explicit && !f.readers.length));
   const destination=usePart?part.part.target:!part && r.skipCount && target?.altTarget || target?.skipTarget;
+  const ctx=survey(s,frames);
+  if (ctx && (!target || r.skipCount>=2 || !part && (ctx.route.sweep || ctx.route.loop))) {
+    const label=ctx.slot.label || s.place+' · 任务未确认';
+    markPart(s,ctx,'deferred',label);
+    if (!s.skipped.includes(label)) s.skipped=[...s.skipped,label].slice(-100);
+    return finishOrRevisit(tab,run,s,frames,ctx);
+  }
   if (r.skipCount>=2 && destination && r.lastTarget!==destination) r.skipCount=0;
   if (r.skipCount>=2 && now-r.skipAt>=60000) r.skipCount=0;
   if (!target || r.skipCount>=2) {
@@ -496,6 +524,8 @@ async function recover(tab,run,s,frames,sample,fast,photo) {
   r.waiting=false;
   r.lastTarget=destination;
   r.skipAt=now;
+  r.deferredLabel=ctx?.slot.label || s.place+' · 卡顿后转至后续课节，待复查';
+  markPart(s,ctx,'deferred',r.deferredLabel);
   await trace(s,destination===target.altTarget?'页底入口未响应，尝试目录里的下一节':
     fast?'内容已结束，仍未确认完成，尝试进入下一节':'恢复未成功，尝试打开下一节并保留待复查记录');
   await save(run.token,s);
@@ -519,7 +549,7 @@ async function act(tab,run,f,name,data={}) {
   const live=await readRun();
   if (!live?.active || live.token!==run.token || abandoned.has(run)) return false;
   if ((name==='defer' || data.defer) && (live.skipStuck===false || live.autoRead!==run.autoRead)) return false;
-  if (name==='read') {
+  if (name==='read' || name==='turnPage') {
     if (!live.autoRead) return false;
     data={...data,seconds:live.readSeconds};
   }
@@ -536,6 +566,61 @@ async function act(tab,run,f,name,data={}) {
 }
 const nextPart=frames=>frames.find(f=>f.part && f.part.index<f.part.count);
 const missingPart=(s,frames)=>s.lesson?.part && !frames.some(f=>f.part || f.partFooter) && frames.some(f=>f.local);
+
+async function finishOrRevisit(tab,run,s,frames,ctx) {
+  if (s.paperOpen || frames.some(f=>f.partial || f.offline || f.login || f.needsUser)) return;
+  const now=Date.now();
+  let message=s.skipped.length?'已到目录末尾，有待复查的课节':'已到课程目录末尾';
+  if (ctx) {
+    const {book,strip,route,row}=ctx;
+    const result=audit(ctx);
+    const {unknown,locked,left,verified,target,part}=result;
+    s.audit={unknown,locked,left,verified};
+    if (route.navigating?.until>now) {
+      s.auditWait=route.navigating.until;
+      log(s,'正在核对回补目标是否已打开');return;
+    }
+    if (!route.grace && (left || locked || unknown)) route.grace=now;
+    const grace=left || locked?footerGrace:3200;
+    if (route.grace && now-route.grace<grace && (left || locked || unknown)) {
+      s.auditWait=route.grace+grace;
+      log(s,'正在复查课程目录 · 待完成 '+left+' 节，锁定 '+locked+' 节，状态未知 '+unknown+' 节');
+      return;
+    }
+    if (part || target) {
+      const frame=part?strip:book;
+      const action=part?'returnPart':'revisit';
+      const data={from:frame.catalog,index:frame.part?.index||0,
+        ...(part?{part,count:strip.part.count}:target)};
+      const live=await chrome.tabs.get(tab);
+      if (live.url!==run.url || live.pendingUrl || abandoned.has(run)) return;
+      if (part) row.rewinds=(row.rewinds||0)+1;
+      else route.rows['section:'+target.key].tries++;
+      route.sweep=true;
+      route.visits++;
+      route.navigating={until:now+12000};
+      s.nav={key:'audit',at:now,tries:1};
+      s.auditWait=route.navigating.until;
+      s.recovery=null;
+      s.ready=null;
+      log(s,part?'回补第 '+part+' 个小节':'复查目录，正在回补第 '+(book.outline.findIndex(r=>r.key===target.key)+1)+' 节');
+      await save(run.token,s);
+      await act(tab,run,frame,action,data);
+      return;
+    }
+    message=left || locked || unknown || s.skipped.length?
+      '已复查目录 · 未完成 '+left+' 节，锁定 '+locked+' 节，未核实 '+unknown+' 节'+(s.skipped.length?'，请查看待复查记录':''):
+      '已核实目录中全部 '+verified+' 节完成';
+  }
+  log(s,message);
+  await control(async()=>{
+    const live=await readRun();
+    if (live?.active && live.token===run.token && !abandoned.has(run)) {
+      await save(run.token,s);
+      await stop(live);
+    }
+  });
+}
 function completion(frames,s) {
   const points=frames.map(f=>f.progress);
   const total=points.reduce((n,p)=>n+p.total,0);
@@ -597,16 +682,18 @@ async function advance(tab,run,s,frames,blocked,completed=false) {
       completed?'本节已完成，复核后直接换节':'正在复核本节任务点和页面底部入口');return;
   }
   if (Date.now()-s.ready.at<2500) return;
+  const ctx=survey(s,frames);
+  if (ctx) {
+    const confirmed=completed && (frames.some(f=>f.progress.total || f.sheet?.receipt) || ctx.row.done);
+    if (confirmed || ctx.slot.state!=='deferred' && ctx.slot.state!=='active')
+      markPart(s,ctx,confirmed?'done':'visited');
+    const failed=s.nav?.tries>=2 && Date.now()-s.nav.at>=14000;
+    if (failed || !part && (ctx.route.sweep || ctx.route.loop || !n))
+      return finishOrRevisit(tab,run,s,frames,ctx);
+  }
   if (!n) {
     if (!part && frames.some(f=>f.last)) {
-      log(s,s.skipped.length?'已到目录末尾，有待复查的课节':'已到课程目录末尾');
-      await control(async()=>{
-        const live=await readRun();
-        if (live?.active && live.token===run.token && !abandoned.has(run)) {
-          await save(run.token,s);
-          await stop(live);
-        }
-      });
+      return finishOrRevisit(tab,run,s,frames,ctx);
     } else log(s,'正在等待下一节入口或课程目录');
     return;
   }
@@ -635,10 +722,9 @@ function checkReceipt(s,frames,nav,now) {
   if (!paper) return;
   const source=frames.find(f=>f.doc===paper.frame && f.sheet?.key===paper.key);
   // A toast can live outside the form and disappear before the next navigation check.
-  if (!paper.received && s.awaitingSheet && now<=paper.until && frames.some(f=>
-      (paper.scope.includes(f.doc) || f.frame===paper.frameId && !f.q && f.sheet?.receipt) &&
-      f.receiptId && !paper.prior.includes(f.receiptId))) {
+  if (!paper.received && s.awaitingSheet && acceptsReceipt(paper,frames,now)) {
     paper.received=true;
+    paper.until=now+90000;
     s.awaitingSheet=false;s.submitIntent=null;s.confirmPhase='received';
     log(s,'已收到本页练习提交回执');
   }
@@ -685,6 +771,8 @@ async function confirmSubmission(tab,run,s,frames,nav,now) {
     return true;
   }
   if (related.some(f=>f.dialogState==='disabled')) {
+    if (source?.sheet?.key===s.submittedSheet?.key && intent.deadline)
+      intent.until=Math.min(intent.deadline,now+60000);
     s.confirmPhase='disabled';
     log(s,'确认按钮尚不可用，等待倒计时结束');return true;
   }
@@ -730,12 +818,18 @@ async function reviewPending(tab,run,s,frame,now) {
   const requested=cmd?.token===run.token && cmd.key===key && cmd.until>=now;
   if (requested) await session.remove('paperAction');
   const manual=requested && cmd.manual;
-  const retry=retryRows.filter(n=>!page.tried.includes(n));
-  const ready=requested || (retry.length && now>=page.after);
+  const retry=nextEmptyRetry(page,retryRows,s.answerTrace,now,freeBusyUntil());
+  const ready=requested || retry.length;
   if (ready) {
     const rows=requested?cmd.rows:retry;
     if (await act(tab,run,frame,'reviewRows',{key,manual,rows,revision:cmd?.revision,automatic:!requested})) {
       page.tried=[...new Set([...page.tried,...rows])];
+      page.retries ||= {};
+      page.lastTry ||= {};
+      for (const n of rows) {
+        page.retries[n]=(page.retries[n]||0)+1;
+        page.lastTry[n]=now;
+      }
       page.after=now+15000;
       page.retryRows=[];page.manualRows=[];
       s.q=null;s.sheetReady=null;
@@ -749,7 +843,7 @@ async function reviewPending(tab,run,s,frame,now) {
     page.draftClicked=!!await act(tab,run,frame,'saveDraft',{key});
   }
   log(s,'等待复查 · 本页有 '+pending+' 道题待复查，未自动提交 · 第 '+pendingRows.slice(0,20).join('、')+
-    ' 题 · 已暂停换节'+(retry.length?'，稍后仅重试空题':'')+(page.draftClicked?' · 已请求网站暂存':''));
+    ' 题 · 已暂停换节'+(nextEmptyRetry(page,retryRows,s.answerTrace,Infinity,0).length?'，稍后仅重试空题':'')+(page.draftClicked?' · 已请求网站暂存':''));
 }
 async function step(tab,run,s,frames) {
   const now=Date.now();
@@ -761,11 +855,12 @@ async function step(tab,run,s,frames) {
   if (!nav) { log(s,'等待课程页面加载'); return; }
   s.topDoc=nav.doc;
   const part=frames.find(f=>f.part)?.part;
-  if (trackLesson(s,run.url,{...nav,part})) {
+  const book=bookFrame(frames);
+  if (trackLesson(s,run.url,{...nav,part,catalog:book?.catalog || nav.catalog})) {
     s.place=(s.lesson.chapter || s.lesson.path)+(part?' · 小节 '+part.index:'');
     s.answerInfo=null;
-    s.heldPapers={};s.reviewPage=null;s.paperOpen=false;s.answerTrace=[];
-    s.endSince=null;s.q=null;s.nav=null;s.media=null;s.seen=[];s.retry=null;
+    s.heldPapers={};s.paperRefs={};s.reviewPage=null;s.paperOpen=false;s.answerTrace=[];s.auditWait=null;
+    s.endSince=null;s.q=null;s.nav=null;s.media=null;s.timers={};s.seen=[];s.retry=null;
     s.ready=null;s.expected=0;s.sheetAction=null;s.sheetReady=null;s.awaitingSheet=false;s.located=null;
     s.speedChecked=null;s.submitIntent=null;s.submittedSheet=null;s.confirmPhase=null;s.revealedIssues=null;
   }
@@ -784,19 +879,31 @@ async function step(tab,run,s,frames) {
     if (readable && !s.awaitingSheet && !s.submitIntent && s.scanInfo.mode!=='scope') {
       return answerRow(tab,run,s,frames,readable,'learned.'+run.origin);
     }
+    // Retry a resource in a responding frame, never reload the parent or
+    // navigate while an embedded document is missing.
+    const retry=frames.find(f=>f.resourceRetry && !f.q && !f.sheet);
+    if (retry && !s.paperOpen && !s.scanInfo.missingQuiz && !frames.some(f=>f.probe.quizHint)) {
+      const attempt=s.partialRetry ||= {count:0,after:now+15000};
+      if (attempt.count<2 && now>=attempt.after) {
+        attempt.count++;attempt.after=now+30000;
+        await act(tab,run,retry,'retryResource',{key:retry.resourceRetry});
+      }
+    }
     s.ready=null;
     log(s,'页面长时间未响应，已读取 '+frames.length+' 个页面，暂缓提交和换节');return;
   }
+  s.partialRetry=null;
   const blocked=completion(frames,s);
+  survey(s,frames);
   if (!s.paperOpen && completedLesson(frames,s.expected)) return advance(tab,run,s,frames,'',true);
   if (blocked) s.ready=null;
   if (s.submitIntent && await confirmSubmission(tab,run,s,frames,nav,now)) return;
   if (s.awaitingSheet && !s.submittedSheet?.received) {
-    log(s,'等待网站确认整页练习已提交');
+    log(s,now>s.submittedSheet?.until?'回执延迟 · 继续核对本卷，保留答案且不重复提交':'等待网站确认整页练习已提交');
     return;
   }
   if (part && !blocked && !s.expected && !s.awaitingSheet &&
-      frames.every(f=>!f.q && !f.sheet && !f.feedback && !f.retry && !f.resourceRetry && !f.probe.quizHint)) {
+      frames.every(f=>!f.timed && !f.q && !f.sheet && !f.feedback && !f.retry && !f.resourceRetry && !f.probe.quizHint)) {
     return advance(tab,run,s,frames,'',true);
   }
   const learnedKey='learned.'+run.origin;
@@ -862,10 +969,10 @@ async function step(tab,run,s,frames) {
         s.sheetAction=key;s.awaitingSheet=target===sheet.submit;
         s.confirmPhase=s.awaitingSheet?'waiting':null;
         const context={frame:frame.doc,frameId:frame.frame,top:nav.doc,scope:submissionScope(frames,frame)};
-        s.submittedSheet=s.awaitingSheet?{...context,key:sheet.key,until:now+90000,
+        s.submittedSheet=s.awaitingSheet?{...context,key:sheet.key,ref:paperRef(frame),until:now+90000,
           documentIds:frames.filter(f=>context.scope.includes(f.doc)).map(f=>f.documentId),
           prior:frames.map(f=>f.receiptId).filter(Boolean)}:null;
-        s.submitIntent=s.awaitingSheet?{...context,until:now+60000,
+        s.submitIntent=s.awaitingSheet?{...context,until:now+60000,deadline:now+300000,
           prior:frames.flatMap(f=>f.priorButtons || [])}:null;
         await save(run.token,s);
         if (!await act(tab,run,frame,'sheet',data)) {
@@ -1053,6 +1160,24 @@ async function playContent(tab,run,s,frames,nav,blocked) {
   }
   const pending=media.filter(({v})=>!v.ended && !s.seen.includes(v.key));
   if (!pending.length) {
+    for (const frame of frames.filter(f=>f.timed)) {
+      const {key,index,count,delay}=frame.timed;
+      const timers=s.timers ||= {};
+      if (timers[key]?.index!==index) timers[key]={index,at:now,tries:0};
+      const timer=timers[key];
+      if (now-timer.at<(Math.max(delay,run.readSeconds||0)+1)*1000) {
+        s.manualReading=true;
+        log(s,'计时阅读 · 第 '+(index+1)+' / '+count+' 页，等待阅读时间满足');
+        return;
+      }
+      if (index===count-1) continue;
+      if (!run.autoRead) {s.manualReading=true;log(s,'手动阅读中 · 请翻到下一页');return;}
+      if (timer.tries<3 && !(timer.after>now)) {
+        timer.after=now+8000;timer.tries++;
+        await act(tab,run,frame,'turnPage',frame.timed);
+      }
+      log(s,'计时阅读 · 正在核对下一页');return;
+    }
     for (const frame of frames) {
       const reader=frame.readers.find(r=>!r.bottom);
       if (reader) {
@@ -1098,7 +1223,9 @@ async function playContent(tab,run,s,frames,nav,blocked) {
     if (now-m.last<=12000) return;
     s.seen.push(v.key);
     s.recoverAt=now;
-    s.skipped=[...new Set([...s.skipped,place.slice(0,160)+' · 视频未能继续播放'])].slice(-100);
+    const label=place.slice(0,160)+' · 视频未能继续播放';
+    markPart(s,survey(s,frames),'deferred',label);
+    s.skipped=[...new Set([...s.skipped,label])].slice(-100);
     log(s,'视频未能继续播放，检查本节其余任务点');return;
   }
   if ((v.paused || stalled || v.error) && now-m.last>4500) {
@@ -1106,10 +1233,11 @@ async function playContent(tab,run,s,frames,nav,blocked) {
     const result=await act(tab,run,player,'play',{key:v.key,recover:stalled || v.error,mute:m.gesture && p.mute});
     m.last=now;if (stalled || v.error) m.tries++;
     if (result==='gesture') m.gesture=true;
-    log(s,result==='playing'?'正在播放'+(nav.chapter?' · '+nav.chapter:''):result==='gesture'?'有声播放受限，尝试恢复播放':'等待播放器缓冲');
+    log(s,result==='playing'?'正在播放'+(nav.chapter?' · '+nav.chapter:''):result==='gesture'?
+      '有声播放受限，请在课程页点击一次以允许播放':'等待播放器缓冲');
   } else if (!v.paused && !stalled) log(s,'正在播放'+(nav.chapter?' · '+nav.chapter:''));
 }
-async function pulse(tab,url,discarded=false) {
+async function pulse(tab,url,discarded=false,frozen=false) {
   const run=await control(()=>owns(tab,url));
   if (!run) return {active:false};
   const previous=working.get(run.token);
@@ -1131,8 +1259,24 @@ async function pulse(tab,url,discarded=false) {
     let frames=[];
     try {
       if (previous) log(s,'页面长时间未响应，已重新启动检查');
-      else if (discarded) log(s,'等待标签页从休眠中恢复');
+      else if (discarded || frozen) {
+        s.recovery=null;
+        if (discarded && s.safeReload && !s.paperOpen && !s.awaitingSheet && !s.submitIntent &&
+            run.url===url && !(s.reloadAfter>Date.now())) {
+          const current=await chrome.tabs.get(tab);
+          if (current.discarded && !current.pendingUrl && current.url===url && !abandoned.has(run)) {
+            s.reloadAfter=Date.now()+120000;
+            log(s,'课程标签已被浏览器回收，尝试重新加载');
+            await save(run.token,s);
+            await chrome.tabs.reload(tab);
+          }
+        } else log(s,'课程标签已休眠，等待唤醒后继续');
+        s.watch=null;
+        await save(run.token,s);
+        return {active:true};
+      }
       else {
+        s.safeReload=false;
         frames=await scanCourse(tab,run,s);
         if (abandoned.has(run)) return {active:false};
         // Content messages and the 30-second alarm may give different URL snapshots.
@@ -1149,6 +1293,9 @@ async function pulse(tab,url,discarded=false) {
           if (!changed) return {active:false};
         }
         await step(tab,run,s,frames);
+        s.safeReload=frames.some(f=>f.frame===0) && !s.paperOpen && !frames.some(f=>
+          f.partial || f.q || f.sheet || f.probe.quizHint || f.privateForm || f.needsUser || f.login || f.offline ||
+          f.probe.fields || f.probe.loading || f.probe.children.some(child=>child.role==='quiz'));
       }
     }
     catch (e) {log(s,e.message==='课程页面响应超时'?'页面长时间未响应，后台将重试':'课程页面正在变化，稍后重试');}
@@ -1190,7 +1337,9 @@ async function start(tabId) {
   }
   log(s,run.resume?'已恢复当前练习，正在回读原有答案':delayed?'页面长时间未响应，已启动后台检查':'已启动，正在识别课程');
   observe(s,summarize([],s),Date.now(),threshold);
+  await releaseTab();
   await session.set({owner:tabId});await local.set({run,[stateKey(run.token)]:s});
+  await protectTab(tabId);
   await chrome.alarms.create(watchdog,{periodInMinutes:0.5});
   if (previous) await local.remove(stateKey(previous.token));
   void bounded(chrome.scripting.executeScript({target:{tabId,allFrames:true},files:['course.js'],injectImmediately:true})).catch(()=>{});
@@ -1205,6 +1354,7 @@ async function stop(run) {
     await local.set({run:{...run,active:false}});
   }
   await chrome.alarms.clear(watchdog);
+  await releaseTab();
   return true;
 }
 async function handle(m,sender) {
@@ -1317,8 +1467,14 @@ async function configure(m) {
 chrome.alarms.onAlarm.addListener(async alarm=>{
   if (alarm.name!==watchdog) return;
   const owner=await readOwner();
-  if (!Number.isInteger(owner)) return;
-  try {const tab=await chrome.tabs.get(owner);if (tab.url) await pulse(owner,tab.url,tab.discarded);} catch {}
+  if (!Number.isInteger(owner)) {
+    const run=await readRun();
+    if (!run?.active) return;
+    const candidates=(await chrome.tabs.query({})).filter(t=>t.url===run.url && !t.pendingUrl);
+    if (candidates.length===1) await control(()=>owns(candidates[0].id,run.url,true));
+    return;
+  }
+  try {const tab=await chrome.tabs.get(owner);if (tab.url) await pulse(owner,tab.url,tab.discarded,tab.frozen);} catch {}
 });
 chrome.runtime.onStartup.addListener(async()=>{
   if ((await readRun())?.active) await chrome.alarms.create(watchdog,{periodInMinutes:0.5});
@@ -1327,7 +1483,7 @@ chrome.tabs.onRemoved.addListener(tab=>control(async()=>{
   if (await readOwner()===tab) {
     const run=await readRun();
     if (run) retire(run.token);
-    await session.remove('owner');
+    await session.remove(['owner','pinnedCourse']);
   }
 }));
 chrome.runtime.onMessage.addListener((m,sender,reply)=>{

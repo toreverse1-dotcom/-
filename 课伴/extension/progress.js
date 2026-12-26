@@ -31,19 +31,55 @@ export function trackLesson(s,href,main) {
   return changed || !prev?.path;
 }
 
+// A document id changes on reload. Work ids are scoped to a lesson and origin.
+// Without a stable work id require the same browser frame, position and path.
+export function paperRef(f) {
+  if (!f?.path || !/^https?:\/\//.test(f.origin) || f.frame==null) return;
+  const u=new URL(f.path,f.origin);
+  const ids=[...u.searchParams].filter(([k,v])=>/^(workid|quizid|workanswerid|paperid|testid)$/i.test(k) &&
+    /^[\w-]{1,100}$/.test(v)).map(([k,v])=>[k.toLowerCase(),v]).sort();
+  return JSON.stringify([f.origin,f.ancestry,ids.length?ids:[f.frame,u.pathname]]);
+}
+
+export function acceptsReceipt(paper,frames,now) {
+  const original=frames.find(f=>f.doc===paper.frame);
+  return frames.some(f=>{
+    if (!f.receiptId || paper.prior.includes(f.receiptId)) return false;
+    if (f.doc===paper.frame) {
+      if (f.sheet?.key===paper.key || f.sheet?.resultView) return true;
+      return !f.q && !f.sheet?.count;
+    }
+    if (!original && paper.ref && paperRef(f)===paper.ref && f.sheet?.receipt &&
+        !f.q && (f.sheet.resultView || !f.sheet.count)) return true;
+    // A generic toast in a parent is only trustworthy during the original window.
+    return now<=paper.until && paper.scope.includes(f.doc) && !f.sheet && !f.q;
+  });
+}
+
 // The parent can still have a working "next" button while the paper iframe
 // is temporarily absent. Only a receipt for that paper releases the guard.
 export function trackPapers(state,frames) {
   const held=state.heldPapers ||= {};
+  const refs=state.paperRefs ||= {};
   const submitted=state.submittedSheet;
   if (submitted?.received && held[submitted.frame]===submitted.key) delete held[submitted.frame];
-  for (const {sheet,doc} of frames) {
+  for (const f of frames) {
+    const {sheet,doc}=f;
     if (!sheet) continue;
+    const ref=paperRef(f);
+    if (ref && (!sheet.receipt || sheet.resultView || !sheet.count)) {
+      const old=Object.keys(held).filter(k=>refs[k]===ref && !frames.some(item=>item.doc===k));
+      if (old.length===1 && !frames.some(item=>item.partial)) delete held[old[0]];
+    }
     if (sheet.receipt) {
       if (held[doc]===sheet.key || !sheet.count || sheet.resultView) delete held[doc];
     } else if (sheet.pending || sheet.unreadable || sheet.missing || sheet.hasSubmit ||
-        sheet.nextQuestion || sheet.count && !sheet.ready) held[doc]=sheet.key;
+        sheet.nextQuestion || sheet.count && !sheet.ready) {
+      held[doc]=sheet.key;
+      if (ref) refs[doc]=ref;
+    }
   }
+  for (const k of Object.keys(refs)) if (!held[k]) delete refs[k];
   state.paperOpen=!!(state.awaitingSheet || state.submitIntent || Object.keys(held).length);
   if (!state.paperOpen) state.reviewPage=null;
   return state.paperOpen;
