@@ -2,48 +2,33 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>课伴 · 0.9.4 连续学习</title><link rel="stylesheet" href="panel.css">
+  <title>课伴 · 0.10.0 连续学习</title>
+  <link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="panel.css">
 </head>
 <body>
-  <header><span class="mark" aria-hidden="true">▶</span><h1>课伴</h1><span class="subtitle">0.9.4 连续学习</span></header>
-  <main>
-    <section class="session"><h2 id="platform">课程状态</h2><p id="status" role="status">读取中…</p>
-      <div id="counts"></div><button id="start" class="primary">开始无人值守</button><button id="stop" hidden>停止自动操作</button>
-      <button id="snapshot" hidden>保存现场</button>
-      <div id="reviewActions" hidden>
-        <p id="reviewHelp"></p>
-        <button id="retryEmpty" hidden>仅重试空题</button>
-        <button id="acceptManual" hidden>采纳手填并继续</button>
-      </div>
-      <p id="monitor"></p>
-    </section>
-    <fieldset id="playback" aria-label="播放和翻阅" disabled>
-      <label>视频倍速<select id="speedLimit"></select></label>
-      <label>自动翻阅课件<input type="checkbox" id="autoRead"></label>
-      <label>翻阅速度<select id="readSeconds"></select></label>
-      <label>前台平滑动效<input type="checkbox" id="motion"></label>
-      <small>滚动、点击或输入时自动让出操作，停手约 6 秒并退出编辑框后继续。长时间手动操作请点「停止自动操作」。</small>
-      <small id="playbackHint" role="status"></small>
-    </fieldset>
-    <section class="quizMode">
-      <label for="answerAI">使用 DeepSeek / 智谱答题<input id="answerAI" type="checkbox" disabled></label>
-      <label id="modeRow" for="answerMode">答题策略<select id="answerMode">
-        <option value="quick">快速 · 复答后允许随机</option>
-        <option value="balanced">均衡 · 重点题复核</option>
-        <option value="precision">高准确 · 独立验算</option>
-        <option value="custom">自定义</option>
-      </select></label>
-      <div id="strictRow" hidden><label for="strictReview">双重复核<input id="strictReview" type="checkbox"></label></div>
-      <div id="fallbackRow" hidden><label for="randomFallback">无答案时补答，未达标时尝试重做<input id="randomFallback" type="checkbox" checked></label>
-        <small>优先采用候选。没有候选时随机选项或填 1–9。网站允许时最多重做 3 次，可能消耗作答次数。</small></div>
-      <small id="answerHint" role="status">读取密钥设置中…</small>
-    </section>
-    <nav><button id="reports">卡顿报告</button><button id="knowledge">故障知识库</button><button id="sports">云运动进度</button></nav>
-    <p class="notice" id="message" role="status"></p>
-    <details id="history"><summary id="historyTitle">运行记录</summary><p id="skipped"></p><ol id="logs"></ol></details>
-    <details><summary>AI 排查与其他设置</summary>
-      <section class="advisor">
-        <label class="row provider">故障分析<select id="provider"><option value="domestic">DeepSeek → 智谱</option><option value="router">OpenRouter</option></select></label>
+  <header class="brand"><img src="book.svg" alt="" width="30" height="30"><h1>课伴</h1><span>v0.10.0</span></header>
+  <p class="notice" id="message" role="status"></p>
+  <details id="history" name="drawer">
+    <summary><span class="openLabel"><svg class="icon" aria-hidden="true"><use href="icons.svg#history"/></svg>记录<i id="reviewBadge" role="img" aria-label="有待复查项" title="有待复查项" hidden></i></span><span class="back"><svg class="icon" aria-hidden="true"><use href="icons.svg#chevron-left"/></svg>返回</span></summary>
+    <div class="view">
+      <h2 class="pageTitle" id="historyTitle">运行记录</h2>
+      <section class="card summaryBlock">
+        <div id="counts"></div>
+        <p id="monitor"></p>
+        <p id="skipped"></p>
+      </section>
+      <ol class="card" id="logs"></ol>
+    </div>
+  </details>
+  <details id="preferences" name="drawer">
+    <summary><span class="openLabel"><svg class="icon" aria-hidden="true"><use href="icons.svg#settings"/></svg>设置</span><span class="back"><svg class="icon" aria-hidden="true"><use href="icons.svg#chevron-left"/></svg>返回</span></summary>
+    <div class="view">
+      <h2 class="pageTitle">高级设置</h2>
+      <section class="card group">
+        <button type="button" class="groupTitle" aria-expanded="true" aria-controls="modelSettings"><svg class="icon" aria-hidden="true"><use href="icons.svg#key"/></svg>模型与预算<svg class="icon" aria-hidden="true"><use href="icons.svg#chevron-down"/></svg></button>
+        <div id="modelSettings" class="groupBody">
+          <div class="advisor">
+          <label class="row provider">故障分析<select id="provider"><option value="domestic">DeepSeek → 智谱</option><option value="router">OpenRouter</option></select></label>
         <div id="domestic">
           <div class="wallet">
             <div class="row"><h2>今日预估费用</h2><span id="usageCount"></span></div>
@@ -76,29 +61,95 @@
         <small id="visionHint"></small>
         <div class="row buttons"><button id="testAI" type="button" hidden>测试 AI 连接</button><button type="submit" form="settings" class="primary">保存设置</button></div>
         <small id="testResult" role="status">连接测试仅使用模拟数据。</small>
+        </div>
+        </div>
       </section>
-      <form id="settings">
-        <label>多久没进展时排查
-          <select id="threshold"><option value="30">30 秒</option><option value="90">90 秒</option><option value="180">3 分钟</option></select>
+      <section class="card group">
+        <button type="button" class="groupTitle" aria-expanded="true" aria-controls="monitorSettings"><svg class="icon" aria-hidden="true"><use href="icons.svg#adjustments-horizontal"/></svg>卡顿与播放<svg class="icon" aria-hidden="true"><use href="icons.svg#chevron-down"/></svg></button>
+        <div id="monitorSettings" class="groupBody">
+          <label>卡顿排查等待时间
+          <select form="settings" id="threshold"><option value="30">30 秒</option><option value="90">90 秒</option><option value="180">3 分钟</option></select>
         </label>
         <label class="check"><input id="screenshots" type="checkbox">报告附上前台课程页截图</label>
         <small>最近 15 份报告保存在这台电脑上。截图可能包含身份信息，可在导出前遮挡。</small>
         <label class="check"><input id="skipStuck" type="checkbox">优先继续下一节，未完成的记入待复查</label>
         <small>内容结束后等任务点同步，满 15 秒仍未确认才保存报告并尝试换节。其他卡顿先尝试恢复。取消勾选后等待完成确认。</small>
-        <hr>
-        <label class="check"><input id="online" type="checkbox">联网搜索题目</label>
-        <small>首页开启 DeepSeek / 智谱答题后，跳过下方的联网搜索和 OpenAI。否则按这里的设置使用中文维基百科或 Brave。</small>
-        <label>Brave Search API 密钥（选填）<input id="brave" type="password" autocomplete="off"></label>
-        <label>OpenAI API 密钥（选填）<input id="ai" type="password" autocomplete="off"></label>
-        <label>OpenAI 模型<input id="model" type="text" autocomplete="off"></label>
-        <small>启用 AI 后会发送题目、选项和相关资料。密钥保存在本机浏览器，费用按服务商账户计。</small>
         <label class="check"><input id="mute" type="checkbox">有声播放受限时尝试静音播放</label>
+        </div>
+      </section>
+      <section class="card group">
+        <button type="button" class="groupTitle" aria-expanded="true" aria-controls="searchSettings"><svg class="icon" aria-hidden="true"><use href="icons.svg#notebook"/></svg>联网搜索与题库<svg class="icon" aria-hidden="true"><use href="icons.svg#chevron-down"/></svg></button>
+        <div id="searchSettings" class="groupBody">
+          <label class="check"><input id="online" type="checkbox">联网搜索题目</label>
+        <small>开启 AI 答题后，停用这里的联网搜索和 OpenAI。否则使用中文维基百科或 Brave。</small>
+        <label>Brave Search API 密钥（选填）<input form="settings" id="brave" type="password" autocomplete="off"></label>
+        <label>OpenAI API 密钥（选填）<input form="settings" id="ai" type="password" autocomplete="off"></label>
+        <label>OpenAI 模型<input form="settings" id="model" type="text" autocomplete="off"></label>
+        <small>启用 AI 后会发送题目、选项和相关资料。密钥保存在本机浏览器，费用按服务商账户计。</small>
+        
         <label>我的题库（选填）<textarea id="bank" rows="4" spellcheck="false" placeholder="从表格复制「题目」「答案」两列，多选答案用 | 隔开。也支持 JSON。"></textarea></label>
-        <button>保存设置</button>
-      </form>
-    </details>
-    <footer>提交前回读全卷。关闭补答后，无有效答案的题留空待复查。</footer>
+        </div>
+      </section>
+      <form id="settings"><button type="submit" class="primary"><svg class="icon" aria-hidden="true"><use href="icons.svg#device-floppy"/></svg>保存设置</button></form>
+    </div>
+  </details>
+  <main class="view">
+    <section class="session card">
+      <div class="scenery">
+        <h2 id="platform">课程状态</h2>
+        <p id="status" role="status">读取中…</p>
+        <p id="context"></p>
+      </div>
+      <div class="actions">
+        <button id="start" class="primary" disabled>开始无人值守</button>
+        <button id="stop" hidden>停止自动操作</button>
+        <button id="snapshot" hidden><svg class="icon" aria-hidden="true"><use href="icons.svg#camera"/></svg>保存现场</button>
+      </div>
+      <div id="reviewActions" hidden>
+        <p id="reviewHelp"></p>
+        <button id="retryEmpty" hidden>仅重试空题</button>
+        <button id="acceptManual" class="primary" hidden>采纳手填并继续</button>
+      </div>
+      <p id="alert" role="status" hidden></p>
+    </section>
+    <section class="card controls" aria-label="常用设置">
+      <fieldset id="playback" aria-label="播放和翻阅" disabled>
+        <label><svg class="icon" aria-hidden="true"><use href="icons.svg#video"/></svg>视频倍速<select id="speedLimit"></select></label>
+        <label><svg class="icon" aria-hidden="true"><use href="icons.svg#book-2"/></svg>自动翻阅课件<input type="checkbox" id="autoRead"></label>
+        <label><svg class="icon" aria-hidden="true"><use href="icons.svg#clock"/></svg>翻阅速度<select id="readSeconds"></select></label>
+        <div class="motionRow">
+          <label for="motion"><svg class="icon" aria-hidden="true"><use href="icons.svg#mouse"/></svg>前台平滑动效</label>
+          <button id="motionHelp" type="button" aria-label="了解手动接管" aria-expanded="false" aria-controls="motionNote"><svg class="icon" aria-hidden="true"><use href="icons.svg#info-circle"/></svg></button>
+          <input type="checkbox" id="motion" aria-describedby="motionNote">
+        </div>
+        <small id="motionNote" hidden>滚动、点击或输入时让出操作。停手约 6 秒并退出编辑框后继续。长时间手动操作请先停止自动操作。</small>
+        <small id="playbackHint" role="status"></small>
+      </fieldset>
+      <div class="quizMode">
+        <div class="answerLine">
+          <label for="answerAI"><svg class="icon" aria-hidden="true"><use href="icons.svg#sparkles"/></svg>AI 答题</label>
+          <button type="button" id="setupKey" hidden>配置密钥<svg class="icon" aria-hidden="true"><use href="icons.svg#chevron-right"/></svg></button>
+          <input id="answerAI" type="checkbox" aria-describedby="answerHint" disabled>
+        </div>
+        <label id="modeRow" for="answerMode">答题策略<select id="answerMode">
+        <option value="quick">快速 · 复答后允许随机</option>
+        <option value="balanced">均衡 · 重点题复核</option>
+        <option value="precision">高准确 · 独立验算</option>
+        <option value="custom">自定义</option>
+      </select></label>
+      <div id="strictRow" hidden><label for="strictReview">双重复核<input id="strictReview" type="checkbox"></label></div>
+      <div id="fallbackRow" hidden><label for="randomFallback">无答案补答与未达标重做<input id="randomFallback" type="checkbox" checked></label>
+        <small>优先采用候选。没有候选时随机选项或填 1–9。网站允许时最多重做 3 次，可能消耗作答次数。</small></div>
+        <small id="answerHint" role="status">读取密钥设置中…</small>
+      </div>
+    </section>
+    <nav class="card" aria-label="学习工具">
+      <button id="reports"><svg class="icon" aria-hidden="true"><use href="icons.svg#report-analytics"/></svg><span>卡顿报告<span id="reportCount" hidden></span></span></button>
+      <button id="knowledge"><svg class="icon" aria-hidden="true"><use href="icons.svg#notebook"/></svg>故障知识库</button>
+      <button id="sports"><svg class="icon" aria-hidden="true"><use href="icons.svg#run"/></svg>云运动进度</button>
+    </nav>
+    <footer><svg class="icon" aria-hidden="true"><use href="icons.svg#shield-check"/></svg><span id="safety"></span></footer>
   </main>
   <script type="module" src="panel.js"></script>
-</body></html>
-
+</body>
+</html>

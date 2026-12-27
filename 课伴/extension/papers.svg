@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 154 112" fill="none">
+  <defs>
+    <linearGradient id="folder" x2=".15" y2="1">
+      <stop stop-color="#92dcbe"/><stop offset="1" stop-color="#40a89a"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="76" cy="95" rx="64" ry="5" fill="#e5f2eb"/>
+  <circle cx="76" cy="54" r="51" fill="#f0f8f3"/>
+  <path d="M29 39q0-6 6-6h24l8 8h51q6 0 6 6v42q0 6-6 6H35q-6 0-6-6z" fill="#148674"/>
+  <rect x="52" y="12" width="59" height="75" rx="6" fill="#daede5" transform="rotate(10 52 12)"/>
+  <g transform="rotate(-7 77 53)">
+    <rect x="47" y="17" width="59" height="68" rx="5" fill="white" stroke="#c6e0d7"/>
+    <path d="M58 29h14m-14 8h34M58 45h24" stroke="#afd9ce" stroke-width="3.5" stroke-linecap="round"/>
+    <path d="M88 17h10v16l-5-3-5 3z" fill="#ffc775"/>
+  </g>
+  <path d="M20 58c-.8-4 1-6 5-6h89q6 0 7 6l7 30q1 7-7 7H35q-6 0-7-7z" fill="url(#folder)"/>
+  <path d="M62 68h23" stroke="white" stroke-width="4" stroke-linecap="round"/>
+  <g fill="#efb34f"><path d="M25 14q0 8 7 8-7 1-7 8-1-7-8-8 7 0 8-8zm102 9q0 6 6 7-6 0-6 7-1-7-7-7 6-1 7-7z"/><circle cx="139" cy="59" r="2"/></g>
+</svg>

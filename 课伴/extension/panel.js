@@ -9,12 +9,47 @@ const request = async m=>{
   if (r?.error) throw Error(r.error);
   return r;
 };
-const tell=err=>{$('message').textContent=err.message || String(err);};
+function notify(message,error=false,source='') {
+  $('message').dataset.source=source;
+  $('message').classList.toggle('error',error);
+  $('message').textContent=message;
+}
+const tell=err=>notify(err.message || String(err),true);
+function expand(button,open) {
+  button.setAttribute('aria-expanded',String(open));
+  $(button.getAttribute('aria-controls')).hidden=!open;
+}
+for (const button of document.querySelectorAll('button[aria-controls]')) {
+  button.onclick=()=>expand(button,button.getAttribute('aria-expanded')!=='true');
+}
+// Keep input values and scroll positions intact while changing views.
+for (const drawer of document.querySelectorAll('details[name=drawer]')) {
+  drawer.ontoggle=()=>{if (!$('message').classList.contains('error')) notify('');};
+}
+document.addEventListener('keydown',event=>{
+  if (event.key!=='Escape' || event.defaultPrevented) return;
+  const drawer=document.querySelector('details[open]');
+  if (!drawer) return;
+  event.preventDefault();
+  drawer.open=false;
+  drawer.querySelector('summary').focus();
+});
+function revealSetting(input) {
+  $('preferences').open=true;
+  const section=input.closest('.group');
+  if (section) expand(section.querySelector('.groupTitle'),true);
+  input.focus({preventScroll:true});
+  input.scrollIntoView({block:'center'});
+}
+$('setupKey').onclick=()=>revealSetting($('provider').value==='domestic'?$('deepseekKey'):$('provider'));
+document.addEventListener('invalid',event=>revealSetting(event.target),true);
 let tab, origin, pattern, preferences, starting=false;
 function playbackHint(prefix) {
   const auto=$('autoRead').checked;
   $('readSeconds').disabled=!auto;
-  $('playbackHint').textContent=prefix+(auto?' · 秒数越小，翻阅越快':' · 手动翻到底后继续');
+  $('playbackHint').textContent=prefix;
+  $('playbackHint').classList.toggle('quiet',auto && ['已保存','修改后自动保存'].includes(prefix));
+  if (!auto) $('playbackHint').textContent+=' · 手动翻到底后继续';
 }
 let changeId=0;
 $('playback').onchange=async()=>{
@@ -24,9 +59,13 @@ $('playback').onchange=async()=>{
   playbackHint('正在保存');
   try {
     await request({type:'playback',...values});
-    if (id===changeId) playbackHint('已保存');
+    if (id!==changeId) return;
+    playbackHint('已保存');
+    if ($('message').dataset.source==='playback') notify('播放设置已保存');
   } catch (error) {
-    if (id===changeId) {playbackHint('未保存，请重试');tell(error);}
+    if (id!==changeId) return;
+    playbackHint('未保存，请重试');
+    notify(error.message || String(error),true,'playback');
   }
 };
 const builtIn=host=>/(^|\.)(chaoxing\.com|xueyinonline\.com)$/.test(host);
@@ -44,7 +83,7 @@ async function setup() {
     $('speedLimit').add(new Option(label,String(n)));
   }
   for (const n of intervals) {
-    const label=n<1?n+' 秒 / 屏（'+1/n+' 屏/秒）':n+' 秒 / 屏';
+    const label=n<1?n+' 秒 / 屏 · '+1/n+' 屏/秒':n+' 秒 / 屏';
     $('readSeconds').add(new Option(label,String(n)));
   }
   for (const k of ['brave','ai','model','routerKey','speedLimit','readSeconds']) $(k).value=p[k];
@@ -57,15 +96,34 @@ async function setup() {
   $('bank').value=p.bank.length?JSON.stringify(p.bank,null,2):'';
   await refresh();
 }
-let lastLog,refreshId=0,refreshing=false;
+let lastLog,lastCounts,refreshId=0,refreshing=false;
+function renderCounts(state,speed) {
+  const c=state?.counts;
+  const rows=c?[
+    speed,'切换 '+c.lessons+' 次','已答 '+c.answers+' 题','随机 '+(c.random||0)+' 题',
+    c.candidates && '候选补答 '+c.candidates+' 题',c.retakes && '重做 '+c.retakes+' 次',
+    c.checked && '本机计算 '+c.checked+' 题',c.reviewed && '双重复核 '+c.reviewed+' 题',
+    c.rechecked && '已复答 '+c.rechecked+' 题',c.review && '待复查 '+c.review+' 题',
+    ...gradeSummary(state.grades),state.route?.visits && '回补尝试 '+state.route.visits+' 次',
+    state.queued && '待回补 '+state.queued+' 项',c.restored && '恢复 '+c.restored+' 题'
+  ].filter(Boolean):[];
+  const stamp=JSON.stringify(rows);
+  if (stamp===lastCounts) return;
+  lastCounts=stamp;
+  $('counts').replaceChildren(...rows.map(text=>{
+    const item=document.createElement('span');item.textContent=text;return item;
+  }));
+  if (!rows.length) $('counts').textContent='开始学习后，这里会显示统计。';
+}
 async function refresh() {
   const id=++refreshId;
   const {run,state,owner,reports,budget}=await request({type:'view'});
   if (id!==refreshId) return;
   renderBudget(budget);
   const url=run?.active?run.origin:origin;
-  $('platform').textContent=url?platform(url).name+' · 课程状态':'课程状态';
-  $('reports').textContent='卡顿报告（'+reports+'）';
+  $('platform').textContent=url?platform(url).name:'课程状态';
+  $('reportCount').hidden=!reports;
+  $('reportCount').textContent=String(reports || 0);
   $('snapshot').hidden=!(run?.active && tab?.id===owner);
   const page=state?.reviewPage;
   $('reviewActions').hidden=$('snapshot').hidden || !page?.pendingRows?.length || !state.paperOpen;
@@ -77,7 +135,7 @@ async function refresh() {
       $(id).onclick=async()=>{
         try {
           await request({type:'reviewRows',key:page.key,rows,manual,revision:page.revision,tab:tab.id});
-          $('message').textContent='已请求重新核对当前题目';
+          notify('已请求重新核对当前题目');
         } catch(e) {tell(e);}
       };
     }
@@ -93,8 +151,13 @@ async function refresh() {
   const hint=(priority?'任务点同步最多等 15 秒 · ':'')+'一般卡顿 '+seconds+' 秒后'+(screen?'尝试截图并记录':'保存记录');
   $('monitor').textContent=run?.active && watch?.warning ? watch.warning :
     run?.active && watch?.reported ? '已保存报告 · '+watch.note : hint;
-  $('status').textContent=run?.active?(state?.status||'正在启动'):run?(/^已(?:到|核实|复查)/.test(state?.status)?state.status:'自动操作已停止'):'尚未启动';
-  if (run?.active && tab?.id!==owner) $('status').textContent+='（其他课程标签页）';
+  let status=run?.active?(state?.status||'正在启动'):run?(/^已(?:到|核实|复查)/.test(state?.status)?state.status:'自动操作已停止'):'准备开始学习';
+  if (!origin && !run?.active) status='请先打开课程网页';
+  if (run?.active && tab?.id!==owner) status+='（其他课程标签页）';
+  if ($('status').textContent!==status) $('status').textContent=status;
+  document.body.dataset.state=run?.active?(state?.handoff || state?.manualReading?'manual':'active'):run?'stopped':'idle';
+  $('status').classList.toggle('long',status.length>10);
+  $('safety').textContent=(priority?'任务点同步 15 秒 · ':'')+'卡顿排查 '+seconds+' 秒';
   const c=state?.counts;
   if (run?.active && state?.handoff) {
     $('monitor').textContent='已让出操作 · 停手约 6 秒并退出编辑框后继续';
@@ -114,26 +177,28 @@ async function refresh() {
   }
   const speed=run?.active && state?.speed?'实播 '+state.speed+'×'+
     (target && target!==state.speed?'（已请求 '+target+'×）':
-      target && target<2 && state.speedChecked.limit>=2?'（可用最高档）':'')+'　':'';
-  $('counts').textContent=c?speed+'切换 '+c.lessons+' 次　已答 '+c.answers+' 题　随机 '+(c.random||0)+' 题'+
-    (c.candidates?'　候选补答 '+c.candidates+' 题':'')+(c.retakes?'　重做 '+c.retakes+' 次':'')+
-    (c.checked?'　经本机计算 '+c.checked+' 题':'')+
-    (c.reviewed?'　双重复核 '+c.reviewed+' 题':'')+
-    (c.rechecked?'　已复答 '+c.rechecked+' 题':'')+(c.review?'　待复查 '+c.review+' 题':''):'打开课程播放页，然后开始学习。';
-  if (state?.grades?.length) $('counts').textContent+='　'+gradeSummary(state.grades).join(' · ');
-  if (state?.route?.visits) $('counts').textContent+='　回补尝试 '+state.route.visits+' 次';
-  if (state?.queued) $('counts').textContent+='　待回补 '+state.queued+' 项';
-  if (c?.restored) $('counts').textContent+='　恢复 '+c.restored+' 题';
+      target && target<2 && state.speedChecked.limit>=2?'（可用最高档）':''):'';
+  renderCounts(state,speed);
   if (run?.active && state?.wait && !state.handoff) {
     const {name,tries,until,working}=state.wait;
     $('monitor').textContent+=' · '+name+(until!=null?'，已检查 '+tries+' 次':
       working?'，已尝试处理同页其他任务':'，保留现场并持续检查变化');
   }
   if (state?.draftWarning) $('monitor').textContent+=' · 本地答案备份未成功，请在网站暂存';
+  const points=run?.active && recent?.total && !recent.absent?'本页完成 '+recent.done+' / '+recent.total:'';
+  const live=[points,run?.active && state?.speed?'实播 '+state.speed+'×':'',
+    c?.answers?'已答 '+c.answers+' 题':'',state?.queued?'待回补 '+state.queued+' 项':''].filter(Boolean);
+  $('context').textContent=run?.active?live.slice(0,2).join('  ·  '):!origin?'在课程标签页中打开课伴':
+    run && c?'已切换 '+c.lessons+' 次  ·  已答 '+c.answers+' 题':'自动播放、翻阅与换节';
+  const attention=run?.active && (watch?.warning || state?.handoff || state?.manualReading ||
+    state?.recovery || state?.draftWarning || recent?.absent || state?.wait?.until===null);
+  $('alert').hidden=!attention;
+  const alert=attention?$('monitor').textContent:'';
+  if ($('alert').textContent!==alert) $('alert').textContent=alert;
+  $('reviewBadge').hidden=!(state?.skipped?.length || c?.review);
   $('historyTitle').textContent='运行记录'+(state?.skipped?.length?' · 待复查 '+state.skipped.length+' 项':'');
   $('stop').hidden=!run?.active;$('start').hidden=!!run?.active && tab?.id===owner;
   $('start').disabled=!origin || starting;
-  if (!origin && !run?.active) $('status').textContent='请先打开课程网页';
   $('skipped').textContent=state?.skipped?.length?'待复查：'+state.skipped.join('；'):'';
   const rows=state?.logs || [];
   const stamp=JSON.stringify([run?.token,rows.length,rows.at(-1)]);
@@ -141,7 +206,9 @@ async function refresh() {
   lastLog=stamp;
   rows.reverse();
   $('logs').replaceChildren(...rows.map(r=>{
-    const li=document.createElement('li');li.textContent=new Date(r.at).toLocaleTimeString('zh-CN')+'　'+r.line;return li;
+    const li=document.createElement('li'),time=document.createElement('time');
+    time.textContent=new Date(r.at).toLocaleTimeString('zh-CN',{hour12:false});
+    li.append(time,document.createTextNode(r.line));return li;
   }));
   if (!rows.length) $('logs').textContent='暂无运行记录';
 }
@@ -159,7 +226,7 @@ $('start').onclick=async()=>{
         await chrome.scripting.registerContentScripts([{id,matches:[pattern],js:['course.js'],allFrames:true,runAt:'document_idle'}]);
       }
     }
-    await request({type:'start',tab:tab.id});$('message').textContent='';await refresh();
+    await request({type:'start',tab:tab.id});notify('');await refresh();
   } catch(e) {tell(e);$('status').textContent=e.message;} finally {
     starting=false;$('start').disabled=!origin;$('start').textContent='开始无人值守';
   }
@@ -169,7 +236,7 @@ $('snapshot').onclick=async()=>{
   $('snapshot').disabled=true;
   try {
     const result=await request({type:'report',tab:tab.id});
-    $('message').textContent='报告已保存 · '+result.note;
+    notify('报告已保存 · '+result.note);
     await refresh();
   } catch(e){tell(e);}
   finally {$('snapshot').disabled=false;}
@@ -187,6 +254,9 @@ function renderAnswerMode() {
   const paid=!!(p.hasDeepseek && p.dailyCents && p.faultCalls);
   const route=paid?(p.hasZhipu?'DeepSeek → 智谱':'DeepSeek'):'智谱免费模型';
   $('answerAI').disabled=!available;
+  $('answerAI').hidden=!available;
+  $('setupKey').hidden=!!available;
+  $('answerHint').hidden=!available;
   $('answerAI').checked=!!(available && p.answerAI);
   const mode=p.answerMode || 'custom';
   $('answerMode').value=mode;
@@ -198,7 +268,7 @@ function renderAnswerMode() {
   $('fallbackRow').hidden=!$('answerAI').checked;
   $('randomFallback').checked=p.randomFallback!==false;
   $('randomFallback').disabled=false;
-  $('answerHint').textContent=!available?'先在「AI 排查与其他设置」保存国内模型密钥。':
+  $('answerHint').textContent=!available?'请在设置的「模型与预算」中保存国内模型密钥。':
     !paid && !p.hasZhipu?'没有可用模型。请填写智谱密钥或调高上限。':
     p.answerAI && mode==='precision'?'逐题独立复核。冲突时再验算一次。复核未通过时按上方补答设置处理。':
     p.answerAI && mode==='balanced'?'配图、填空、多选和常见数学题独立复核，普通题先答一次。':
@@ -218,7 +288,7 @@ $('answerAI').onchange=$('randomFallback').onchange=$('strictReview').onchange=$
     preferences.answerAI=input.checked;
     preferences.strictReview=strictReview;
     preferences.randomFallback=randomFallback;
-    $('message').textContent='答题设置已保存';
+    notify('答题设置已保存');
   } catch(e) {tell(e);}
   finally {renderAnswerMode();}
 };
@@ -268,7 +338,7 @@ function syncImage() {
   if (!enabled) $('shareImage').checked=false;
   $('visionHint').textContent=enabled?
     '先遮挡顶部和右侧，再发给 '+names+'。画面仍可能含个人信息。':
-    '需先填写密钥并勾选下方的前台截图。未开启时不发送图片。';
+    '请先配置密钥，并在「卡顿与播放」中开启前台截图。未授权时不发送图片。';
 }
 let revision=0;
 function markChanged() {
@@ -358,7 +428,7 @@ $('settings').onsubmit=async event=>{
     preferences=await request({type:'settings'});
     renderServices();
     await refresh();
-    $('message').textContent='设置已保存';
+    notify('设置已保存');
     revision++;
     $('testResult').dataset.ok='true';
     const online=domestic?preferences.hasDeepseek || preferences.hasZhipu:routerKey;

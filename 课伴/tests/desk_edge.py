@@ -50,12 +50,17 @@ async def verify():
             await ctx.route('https://**/*',fixture)
             await ctx.route('http://**/*',fixture)
             try:
-                worker=ctx.service_workers[0] if ctx.service_workers else await ctx.wait_for_event('serviceworker')
+                def extension_worker(w):
+                    return w.url.startswith('chrome-extension://') and w.url.endswith('/worker.js')
+                worker=next((w for w in ctx.service_workers if extension_worker(w)),None)
+                if not worker:
+                    worker=await ctx.wait_for_event('serviceworker',predicate=extension_worker)
                 page=await ctx.new_page()
                 await page.goto(SITE+'/study?token=BAD-SECRET')
-                tab=await worker.evaluate("async()=>(await chrome.tabs.query({url:'https://course.chaoxing.com/*'}))[0].id")
                 panel=await ctx.new_page()
                 await panel.goto(worker.url.replace('worker.js','panel.html'))
+                await panel.locator('#playback:enabled').wait_for(timeout=8000)
+                tab=await panel.evaluate("async()=>(await chrome.tabs.query({url:'https://course.chaoxing.com/*'}))[0].id")
                 async def send(message):
                     result=await panel.evaluate('(m)=>chrome.runtime.sendMessage(m)',message)
                     assert result and not (isinstance(result,dict) and result.get('error')), result
@@ -78,7 +83,8 @@ async def verify():
                 await desk.goto(worker.url.replace('worker.js','desk.html')+'?from='+str(tab))
                 await desk.locator('#screen').wait_for(timeout=8000)
                 assert '任务点' in await desk.locator('#facts').inner_text()
-                bounds=await desk.locator('canvas').bounding_box()
+                await desk.locator('#screen').scroll_into_view_if_needed()
+                bounds=await desk.locator('#screen').bounding_box()
                 await desk.mouse.move(bounds['x']+10,bounds['y']+10)
                 await desk.mouse.down()
                 await desk.mouse.move(bounds['x']+160,bounds['y']+64)
@@ -105,7 +111,7 @@ async def verify():
                     if info['state'].get('watch'):
                         break
                     await asyncio.sleep(0.5)
-                await worker.evaluate("""async()=>{
+                await panel.evaluate("""async()=>{
                   const key='state.'+(await chrome.storage.local.get('run')).run.token;
                   const state=(await chrome.storage.local.get(key))[key];
                   state.watch.since-=35000;

@@ -98,6 +98,8 @@ async def verify():
                 await panel.locator('#screenshots').uncheck()
                 await panel.locator('#settings button').click()
                 await panel.get_by_text('设置已保存',exact=True).wait_for()
+                await panel.locator('#preferences > summary').click()
+                await panel.locator('#autoRead').wait_for(state='visible')
                 assert not (await send('settings'))['autoRead']
                 await page.goto(SITE+'/reader')
                 await page.bring_to_front()

@@ -171,7 +171,10 @@ async function showReport(id) {
   if (serial!==selection) return;
   if (!record) return loadReports();
   report=record;
-  for (const item of $('list').children) item.toggleAttribute('aria-current',Number(item.dataset.id)===id);
+  for (const item of $('list').children) {
+    if (Number(item.dataset.id)===id) item.setAttribute('aria-current','true');
+    else item.removeAttribute('aria-current');
+  }
   $('reason').textContent=report.reason;
   const lines=diagnosisLines(report);
   $('diagnosis').hidden=!lines.length;
@@ -181,11 +184,34 @@ async function showReport(id) {
     $('advice').textContent=lines.slice(2).join(' · ');
   }
   $('metadata').textContent=[report.platform,report.site,dateTime(report.at),'课伴 '+report.version].join('　·　');
-  $('facts').replaceChildren(...facts(report).map(line=>element('div',line)));
+  const rows=facts(report).map(line=>{
+    const split=line.indexOf('　');
+    const row=element('div','');
+    if (split<0 || split>12) {
+      row.className='wide';row.textContent=line;
+    } else {
+      row.append(element('span',line.slice(0,split)),element('b',line.slice(split+1)));
+    }
+    return row;
+  });
+  // Keep the summary, unresolved work and redaction controls in easy reach.
+  // The complete, unabridged data is still used for every export.
+  const overview=rows.slice(0,4),extra=[];
+  rows.slice(4).forEach(row=>{
+    if (/^(练习尚未确认|待复查题号|提交回执|浏览器离线|检测到登录页)/.test(row.textContent)) overview.push(row);
+    else extra.push(row);
+  });
+  $('facts').replaceChildren(...overview);
+  if (extra.length) {
+    const details=element('details',''),grid=element('div','');
+    grid.className='factGrid';
+    grid.append(...extra);
+    details.append(element('summary','诊断详情（'+extra.length+' 项）'),grid);
+    $('facts').append(details);
+  }
   if (report.answerTrace?.length) {
     const detail=element('details','');
-    detail.style.gridColumn='1 / -1';
-    detail.append(element('summary','展开逐题记录（'+report.answerTrace.length+' 次）'),
+    detail.append(element('summary','逐题记录（'+report.answerTrace.length+' 次）'),
       ...report.answerTrace.map(line=>element('p',line)));
     $('facts').append(detail);
   }
@@ -257,6 +283,7 @@ function renderSport() {
     line.append(element('b',value+' / '+total+' '+unit),element('span',left?'还差 '+left+' '+unit:'已达目标'));
     const bar=document.createElement('progress');
     bar.max=total;bar.value=Math.min(value,total);
+    bar.setAttribute('aria-label',unit==='次'?'运动次数进度':'运动里程进度');
     $('balance').append(line,bar);
     gaps.push(left);
   }
@@ -366,7 +393,8 @@ function route() {
   for (const link of document.querySelectorAll('nav a')) {
     const active=link.hash===current;
     $(link.hash.slice(1)).hidden=!active;
-    link.toggleAttribute('aria-current',active);
+    if (active) link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
     if (active) document.title='课伴 · '+link.textContent;
   }
   if (current==='#reports') return loadReports();
