@@ -19,6 +19,7 @@ test('连续的数字零保留位置，按增广矩阵校验整数解',()=>{
   assert.deepEqual(checkLinear({goal:'ordered',rows:[[1,2,7],[1,-1,-2]]},{blanks:2}),{values:['1','3']});
 });
 test('参数条件题检查秩，选项反序后跟随选项字母',()=>{
+  assert.equal(checkLinear({...except,options:[2,3,0,1]},{options:['0','1','2','3']}),undefined);
   assert.deepEqual(checkLinear(except,choice),{indices:[2]});
   assert.deepEqual(checkLinear({...except,options:[2,3,0,1]},choice),{indices:[0]});
   assert.deepEqual(checkLinear(classify,choice),{indices:[2]});

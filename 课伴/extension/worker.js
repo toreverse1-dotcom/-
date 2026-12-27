@@ -1,17 +1,18 @@
 import {solve,parseBank,answerPolicy,lastAnswer,nextAttempt,attemptOrder} from './answers.js';
 import {platform} from './platforms.js';
 import {playbackPrefs} from './playback.js';
-import {trackLesson,trackPapers,readyForFooter,completedLesson,paperRef,receiptEvidence} from './progress.js';
-import {survey,audit,markPart,nextEmptyRetry,bookFrame,queueTasks,reconcileTasks,registerVisit} from './itinerary.js';
+import {trackLesson,trackPapers,readyForFooter,completedLesson,paperRef,receiptEvidence,samePaper,clearDrafts} from './progress.js';
+import {survey,audit,markPart,nextEmptyRetry,bookFrame,queueTasks,reconcileTasks,registerVisit,finishList} from './itinerary.js';
 import {observe,summarize,reportFor,capture,questionProblem,blankStatus} from './diagnostics.js';
 import {storeReport,reportKeys,addPhoto,logRecovery,saveDiagnosis} from './archive.js';
 import {causes,testConnection,freeBusyUntil} from './advisor.js';
 import {testService} from './providers.js';
 import {sealKey,readKey} from './keys.js';
 import {courseScope,compatiblePage,sameLocation,resumeOwner,locationKey,resumeTarget,
-  restartState,waitStage,failedSubmission,independentTask} from './continuity.js';
+  restartState,waitStage,waitForOriginal,failedSubmission,independentTask} from './continuity.js';
 import {initialLimits,limitsOf,budgetStatus} from './budget.js';
 import {actionNames,candidates,issue,advise,madeProgress,sortedChoices,updateHistory} from './recovery.js';
+import {monitor,networkStep,safeReload,repairTarget} from './watchdog.js';
 
 const local = chrome.storage.local, session = chrome.storage.session;
 const secured = local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
@@ -20,8 +21,25 @@ const defaults = {online:true, mute:true, brave:'', ai:'', model:'gpt-4.1-mini',
 // Keep live playback changes independent of a pulse saving a newly visited URL.
 const settings = async()=>{
   const {prefs,playback}=await local.get(['prefs','playback']);
-  return {...defaults,provider:prefs?.routerKey?'router':'domestic',...prefs,...playbackPrefs(playback??prefs)};
+  return {...defaults,provider:prefs?.routerKey || prefs?.credentials?.routerKey?'router':'domestic',...prefs,...playbackPrefs(playback??prefs)};
 };
+const legacyKeys=['routerKey','brave','ai'];
+async function serviceKey(prefs,name) {
+  if (prefs[name]) return prefs[name];
+  return readKey(name,prefs.credentials?.[name]);
+}
+// Serialized with settings updates. Write all converted keys together or keep the
+// previous preferences untouched. No saved key is sent to an extension view.
+async function migrateKeys() {
+  const {prefs}=await local.get('prefs');
+  if (!prefs || !legacyKeys.some(k=>prefs[k])) return;
+  const credentials={...prefs.credentials};
+  for (const k of legacyKeys) {
+    if (prefs[k]) credentials[k]=await sealKey(k,prefs[k]);
+    delete prefs[k];
+  }
+  await local.set({prefs:{...prefs,credentials}});
+}
 const configured=p=>p.provider==='domestic' && !!(p.credentials?.deepseek || p.credentials?.zhipu);
 const readRun = async()=>{
   const {run,playback}=await local.get(['run','playback']);
@@ -41,6 +59,7 @@ function control(operation) {
   controlTail=result.catch(()=>{});
   return result;
 }
+void secured.then(()=>control(migrateKeys)).catch(()=>{}); // Settings retries a failed migration.
 function retire(token) {
   const task=working.get(token);
   if (task) {
@@ -105,6 +124,7 @@ async function view() {
   const state=stored[key];
   if (state) {
     delete state.savedRows;
+    delete state.guard;
     state.queued=state.queue?.length || 0;
     delete state.queue;
     if (state.wait) {
@@ -331,7 +351,7 @@ async function checkProgress(tab,run,s,frames) {
   const sample=summarize(frames,s);
   const now=Date.now();
   const due=observe(s,sample,now,run.threshold || defaults.threshold);
-  const protectedPage=trackPapers(s,frames);
+  const protectedPage=s.wait?.name==='等待小节加载' || trackPapers(s,frames);
   if (protectedPage) {
     if (s.recovery) {cancelAnalysis(run.token);s.recovery=null;}
     s.atEnd=false;s.ready=null;
@@ -365,11 +385,17 @@ async function checkProgress(tab,run,s,frames) {
     s.watch.retryAt=now+60000;
   }
   // Keep the diagnostic, never run a navigation/reload policy on unsaved work.
-  if (protectedPage || frames.some(f=>f.partial) || s.auditWait>Date.now() || abandoned.has(run) ||
+  if (protectedPage || s.outage || frames.some(f=>f.partial) || s.auditWait>Date.now() || abandoned.has(run) ||
       s.wait?.name==='恢复小节' || s.wait?.name==='等待小节加载') return;
   // A legitimate countdown may outlast the shortest configured stall threshold.
   if (s.submitIntent?.until>now && s.confirmPhase==='disabled') return;
   if (fast || s.recovery || now-s.watch.since>=(run.threshold || defaults.threshold)*1000) {
+    if (!fast && !s.recovery && s.watch.probed!==s.watch.since && !s.watch.paused && frames.length) {
+      s.watch.probed=s.watch.since;
+      s.isolateUntil=0;
+      log(s,'未检测到实际进展 · 重新扫描全部页面');
+      return;
+    }
     await recover(tab,run,s,frames,sample,fast,photo);
   }
 }
@@ -391,6 +417,35 @@ async function learn(s,success) {
   r.action=null;
 }
 
+async function repairResource(tab,run,s,frames,sample) {
+  const target=repairTarget(s,frames,Date.now());
+  if (!target) return false;
+  if (await held(run.token)) return true;
+  // A prompt or editor may have appeared while a previous repair was running.
+  const fresh=await scanCourse(tab,run,s);
+  const live=await chrome.tabs.get(tab);
+  const f=repairTarget(s,fresh,Date.now());
+  if (!f || f.documentId!==target.documentId || fresh.length!==frames.length ||
+      fresh.some((v,i)=>v.documentId!==frames[i].documentId || v.catalog!==frames[i].catalog ||
+        v.part?.index!==frames[i].part?.index) || live.pendingUrl || live.url!==run.url ||
+      fresh.find(v=>v.frame===0)?.href!==run.url || abandoned.has(run) ||
+      madeProgress(sample,summarize(fresh,s))) {
+    // Neither reload nor defer a lesson based on the invalidated scan.
+    s.recovery=null;s.ready=null;
+    log(s,'复核时页面已变化，取消本轮刷新与换节');
+    return true;
+  }
+  const top=f.frame===0;
+  s.guard.current[top?'top':'child']=true;
+  s.reloadAfter=Date.now()+(top?120000:12000);
+  s.recovery.retryAt=Date.now()+12000;
+  s.ready=null;s.media=null;s.seen=[];s.nav=null;
+  await trace(s,top?'已核对页面无未交内容，尝试刷新课程页':'尝试仅重新加载失效的内嵌资源');
+  await save(run.token,s);
+  await act(tab,run,f,'reloadResource',{doc:f.doc,catalog:f.catalog,part:f.part?.index,
+    children:f.probe.children.map(c=>c.i).join(',')});
+  return true;
+}
 async function recover(tab,run,s,frames,sample,fast,photo) {
   const now=Date.now();
   const previous=s.recovery;
@@ -454,19 +509,20 @@ async function recover(tab,run,s,frames,sample,fast,photo) {
     const choices=sortedChoices(actions,history).filter(name=>!r.tried.includes(name));
     const prefs=await settings();
     const domestic=configured(prefs)?prefs:null;
-    const router=prefs.provider==='router'?prefs.routerKey:'';
+    const router=prefs.provider==='router'?await serviceKey(prefs,'routerKey').catch(()=>''):'';
     if (!recheck || domestic) {
       r.options=choices;
       if (recheck) r.secondOpinion=true;
-      const shareImage=prefs.shareImage && prefs.screenshots && !!(domestic || router);
+      const shareImage=prefs.shareImage && prefs.screenshots && !sample.summaryOnly && !!(domestic || router);
       const trail=s.watch.trail;
       const live=await owns(tab,run.url);
       if (live?.token!==run.token) return;
       r.faultId??=run.token+'/'+s.watch.since;
       beginAnalysis(run.token,r,documentId,async(signal,deadline)=>{
         // A second diagnosis sees the results of the first attempt, never an old screenshot.
-        const fresh=recheck && shareImage && !sample.pendingAnswer && !sample.questions?
+        const fresh=(recheck || !photo) && shareImage && !sample.pendingAnswer && !sample.questions?
           (await boundedCapture(tab,live,frames,true)).image:photo;
+        if (signal.aborted || (await owns(tab,run.url))?.token!==run.token) return;
         return advise(tab,choices,history,sample,router,
           {signal,trail,shareImage,photo:shareImage?fresh:null,domestic,deadline,faultId:r.faultId});
       });
@@ -513,6 +569,7 @@ async function recover(tab,run,s,frames,sample,fast,photo) {
   }
   const live=await owns(tab,run.url);
   if (!live || live.token!==run.token || !live.active || live.url!==run.url) return;
+  if (!fast && !r.skipAt && await repairResource(tab,run,s,frames,sample)) return;
   if (live.skipStuck===false) {
     r.retryAt=now+15000;
     log(s,'恢复未成功，已按设置留在本节');
@@ -529,13 +586,14 @@ async function recover(tab,run,s,frames,sample,fast,photo) {
     frames.find(f=>f.skipTarget && (f.chapter || f.explicit && !f.readers.length));
   const destination=usePart?part.part.target:!part && r.skipCount && target?.altTarget || target?.skipTarget;
   const ctx=survey(s,frames);
-  if (ctx && (!target || r.skipCount>=2 || !part && (ctx.route.sweep || ctx.route.loop))) {
+  if (ctx && (!target || r.skipCount>=2 || s.guard?.loop || !part && (ctx.route.sweep || ctx.route.loop))) {
     const label=ctx.slot.label || s.place+' · 任务未确认';
     queueTasks(s,frames,issue(sample),label,now);
     markPart(s,ctx,'deferred',label);
     if (!s.skipped.includes(label)) s.skipped=[...s.skipped,label].slice(-100);
     return finishOrRevisit(tab,run,s,frames,ctx);
   }
+  if (target && !ctx && delayLoop(s,now)) return;
   if (r.skipCount>=2 && destination && r.lastTarget!==destination) r.skipCount=0;
   if (r.skipCount>=2 && now-r.skipAt>=60000) r.skipCount=0;
   if (!target || r.skipCount>=2) {
@@ -598,13 +656,48 @@ async function act(tab,run,f,name,data={}) {
 const nextPart=frames=>frames.find(f=>f.part && f.part.index<f.part.count);
 const missingPart=(s,frames)=>s.lesson?.part && !frames.some(f=>f.part || f.partFooter) && frames.some(f=>f.local);
 
+async function expandCatalog(tab,run,s,frames,now) {
+  if (s.paperOpen || s.awaitingSheet || s.submitIntent ||
+      frames.some(f=>f.partial || f.q || f.sheet && !f.sheet.receipt || f.confirm)) return false;
+  const main=frames.find(f=>f.frame===0);
+  if (!main) return false;
+  if (s.expansion?.doc!==main.doc) delete s.expansion;
+  if (!s.expansion && !frames.some(f=>f.folds?.length)) return false;
+  const expansion=s.expansion??={doc:main.doc,tries:{},count:0};
+  if (expansion.until>now) return true;
+  for (const f of frames) {
+    const key=g=>f.frame+'-'+g.index;
+    const group=f.folds?.find(g=>!g.pending && !expansion.tries[key(g)]);
+    if (!group || expansion.count>=120) continue;
+    expansion.tries[key(group)]=true;
+    expansion.count++;
+    expansion.until=now+2300;
+    s.auditWait=expansion.until;
+    s.ready=null;
+    await act(tab,run,f,'expandCatalog',group);
+    log(s,'展开课程目录 · 正在读取后续章节');
+    return true;
+  }
+  if (frames.some(f=>f.folds?.some(g=>g.pending))) {
+    expansion.waitUntil??=now+footerGrace;
+    if (now<expansion.waitUntil) {
+      s.auditWait=expansion.waitUntil;
+      log(s,'已展开目录 · 等待网站返回章节列表');
+      return true;
+    }
+  } else delete expansion.waitUntil;
+  return false;
+}
 async function finishOrRevisit(tab,run,s,frames,ctx) {
   if (s.paperOpen || frames.some(f=>f.partial || f.offline || f.login || f.needsUser)) return;
   const now=Date.now();
   let message=s.skipped.length?'已到目录末尾，有待复查的课节':'已到课程目录末尾';
+  if (await expandCatalog(tab,run,s,frames,now)) return;
+  const inaccessible=frames.reduce((n,f)=>n+(f.folds?.length||0),0);
+  let result;
   if (ctx) {
     const {book,strip,route,row}=ctx;
-    const result=audit(ctx);
+    result=audit(ctx);
     const {unknown,locked,left,verified,target,part}=result;
     s.audit={unknown,locked,left,verified};
     if (route.navigating?.until>now) {
@@ -655,10 +748,13 @@ async function finishOrRevisit(tab,run,s,frames,ctx) {
         return;
       }
     }
-    message=left || locked || unknown || s.skipped.length || s.queue?.length?
+    message=left || locked || unknown || inaccessible || s.skipped.length || s.queue?.length?
       '已复查目录 · 未完成 '+left+' 节，锁定 '+locked+' 节，未核实 '+unknown+' 节'+(s.skipped.length?'，请查看待复查记录':''):
       '已核实目录中全部 '+verified+' 节完成';
   }
+  s.checklist=finishList(s,ctx,inaccessible,result);
+  if (!ctx) message+=' · 未取得完整目录';
+  if (inaccessible) message+=' · 有 '+inaccessible+' 组目录未展开';
   log(s,message+(s.queue?.length?' · 待回补 '+s.queue.length+' 项':''));
   s.finished=true;
   await control(async()=>{
@@ -686,11 +782,23 @@ function completion(frames,s) {
   if (total || sheets.some(f=>f.sheet.receipt || f.sheet.ready)) return '';
   if (local && frames.some(f=>f.part || f.explicit)) {
     if (frames.some(f=>f.probe?.quizHint && !f.sheet && !f.q && !f.receiptId)) return '测验区域已有内容，尚未定位题目';
-    if (frames.some(f=>f.resourceRetry || f.probe?.loading || f.probe?.ready==='loading')) return '等待课程内容加载';
+    if (frames.some(f=>f.broken || f.resourceRetry || f.probe?.loading || f.probe?.ready==='loading')) return '等待课程内容加载';
     return '';
   }
   if (frames.some(f=>f.strict) || !frames.some(f=>f.videos.length || (f.mooc && f.readers.length && f.readers.every(r=>r.bottom)))) return '尚未识别到本节完成标记，保留当前页面';
   return '';
+}
+function delayLoop(s,now) {
+  const g=s.guard;
+  if (!g?.loop) return false;
+  const current=g.current;
+  if (current.retryAfter && current.retryAfter<=now) {
+    current.retryAfter=now+120000;
+    return false;
+  }
+  current.retryAfter??=now+60000;
+  log(s,'反复返回同一位置 · 暂缓重复点击，继续检查页面');
+  return true;
 }
 async function advance(tab,run,s,frames,blocked,completed=false) {
   if (s.paperOpen) {log(s,'练习还没有提交回执，已暂停换节');return;}
@@ -737,9 +845,10 @@ async function advance(tab,run,s,frames,blocked,completed=false) {
     if (confirmed || ctx.slot.state!=='deferred' && ctx.slot.state!=='active')
       markPart(s,ctx,confirmed?'done':'visited');
     const failed=s.nav?.tries>=2 && Date.now()-s.nav.at>=14000;
-    if (failed || !part && (ctx.route.sweep || ctx.route.loop || !n))
+    if (failed || s.guard?.loop || !part && (ctx.route.sweep || ctx.route.loop || !n))
       return finishOrRevisit(tab,run,s,frames,ctx);
   }
+  if (n && !ctx && delayLoop(s,Date.now())) return;
   if (!n) {
     if (!part && frames.some(f=>f.last)) {
       return finishOrRevisit(tab,run,s,frames,ctx);
@@ -794,7 +903,7 @@ async function retryFailedSheet(tab,run,s,frames,now) {
       if (run.skipStuck!==false && source?.sheet?.resultView && !source.attemptOpen &&
           !frames.some(f=>f.q || f.maskedPaper || f.sheet && !f.sheet.receipt) &&
           receiptEvidence(s,frames,now)==='grade') {
-        paper.received=true;paper.proof='grade';s.awaitingSheet=false;
+        paper.received=true;paper.proof='grade';s.awaitingSheet=false;clearDrafts(s,paper);
         if (!trackPapers(s,frames)) {
           s.atEnd=true;s.endSince??=now;
           log(s,'成绩未达标 · '+reason+'，已交卷，准备转到后续内容并记入待复查');
@@ -855,7 +964,7 @@ async function retryFailedSheet(tab,run,s,frames,now) {
       s.retryHistory={key:source.sheet.key,history:s.retake.history.map(()=>[])};
       s.counts.retakes=(s.counts.retakes||0)+1;
       s.retake=null;s.submittedSheet=null;s.sheetAction=null;s.sheetReady=null;
-      s.awaitingSheet=false;s.confirmPhase=null;s.q=null;s.savedRows={};
+      s.awaitingSheet=false;s.confirmPhase=null;s.q=null;clearDrafts(s,paper);
       if (s.heldPapers?.[paper.frame]===paper.key) delete s.heldPapers[paper.frame];
       log(s,'重做核对 · 网站已更换试题，逐题重新识别');return true;
     }
@@ -898,11 +1007,11 @@ async function retryFailedSheet(tab,run,s,frames,now) {
 function checkReceipt(s,frames,now) {
   const paper=s.submittedSheet;
   if (!paper) return;
-  const source=frames.find(f=>f.doc===paper.frame && f.sheet?.key===paper.key);
+  const source=frames.find(f=>samePaper(paper,f));
   // A toast can live outside the form and disappear before the next navigation check.
   const proof=!paper.received && s.awaitingSheet && receiptEvidence(s,frames,now);
   if (proof) {
-    s.savedRows={};
+    clearDrafts(s,paper);
     paper.proof=proof;
     paper.received=true;
     paper.until=now+90000;
@@ -911,6 +1020,9 @@ function checkReceipt(s,frames,now) {
       proof==='grade'?'已核对本卷成绩和作答记录':'已收到本页练习提交回执');
   }
   if (paper.received && source) source.sheet.receipt=true;
+  if (paper.received && !source && frames.some(f=>f.doc===paper.frame && f.sheet && !f.sheet.receipt)) {
+    s.submittedSheet=null;s.sheetAction=null;s.sheetReady=null;s.confirmPhase=null;s.retryHistory=null;
+  }
 }
 async function confirmSubmission(tab,run,s,frames,nav,now) {
   const intent=s.submitIntent;
@@ -927,7 +1039,7 @@ async function confirmSubmission(tab,run,s,frames,nav,now) {
     return false;
   }
   const prompts=related.filter(f=>f.confirm && !intent.prior.includes(f.confirm));
-  const changed=source?.sheet && (source.sheet.missing || source.sheet.unreadable || source.sheet.pending || source.q);
+  const changed=!source || !s.submittedSheet || !samePaper(s.submittedSheet,source);
   if (changed || related.some(f=>f.dialogState==='warning')) {
     s.confirmPhase='warning';
     log(s,'提交前发现缺题或警告，保留当前答案');return true;
@@ -1055,12 +1167,28 @@ async function restorePosition(tab,run,s,frames,nav,now) {
       log(s,'断点续学 · 原卷尚未确认，等待第 '+point.part+' 个小节重新打开');
       return true;
     }
-  } else if (point.part && (!frames.some(f=>f.part) || frames.some(f=>f.partial || f.probe?.loading)) &&
+  }
+  if (waitForOriginal(s,frames,nav,run.url)) {
+    waitStage(s,'等待小节加载',nav.doc,now,[12000]);
+    log(s,'断点续学 · 尚未核实原练习所在小节，保留答案并继续扫描');
+    return true;
+  }
+  if (point.part && (!frames.some(f=>f.part) || frames.some(f=>f.partial || f.probe?.loading)) &&
       !frames.some(f=>f.part?.index===point.part)) {
     waitStage(s,'等待小节加载',nav.doc,now,[12000]);
     if (!s.wait.tries) return true;
   }
   return false;
+}
+async function retryPartial(tab,run,s,frames,now) {
+  const retry=frames.find(f=>f.resourceRetry && !f.q && !f.sheet);
+  if (!retry || s.paperOpen || s.awaitingSheet || s.submitIntent || s.scanInfo.missingQuiz ||
+      frames.some(f=>f.probe.quizHint || f.login || f.offline || f.needsUser || f.editing || f.dirty)) return;
+  const attempt=s.partialRetry ||= {count:0,after:now+15000};
+  if (attempt.count<2 && now>=attempt.after) {
+    attempt.count++;attempt.after=now+30000;
+    await act(tab,run,retry,'retryResource',{key:retry.resourceRetry});
+  }
 }
 async function step(tab,run,s,frames) {
   const now=Date.now();
@@ -1072,9 +1200,15 @@ async function step(tab,run,s,frames) {
   if (!nav) { log(s,'等待课程页面加载'); return; }
   if (s.topDoc && s.topDoc!==nav.doc) {
     const navigating=s.nav?.tries || s.recovery?.skipAt;
-    if (s.recovery?.skipAt && s.recovery.deferredLabel)
-      s.skipped=[...new Set([...s.skipped,s.recovery.deferredLabel])].slice(-100);
+    const transfer=s.recovery?.skipAt?s.recovery:null;
+    const rescanning=s.recovery?.pending && s.checkpoint?.location===locationKey(run.url)?s.recovery:null;
+    if (s.recovery?.pending) cancelAnalysis(run.token);
     Object.assign(s,restartState(s,false));
+    // Carry only a pending transfer through the document swap. recover()
+    // records it after trackLesson proves that the destination changed.
+    // Keep the pending document ID (never the answer) for the rescan.
+    // recover() rebuilds local choices from the new document.
+    if (transfer || rescanning) s.recovery=transfer || rescanning;
     if (navigating && !s.paperOpen) {
       s.checkpoint=null;
       s.changedDocument=true;
@@ -1088,6 +1222,7 @@ async function step(tab,run,s,frames) {
   const part=frames.find(f=>f.part)?.part;
   const book=bookFrame(frames);
   const changed=trackLesson(s,run.url,{...nav,part,catalog:book?.catalog || nav.catalog});
+  if (changed && s.recovery?.skipAt) await recover(tab,run,s,frames,summarize(frames,s),false);
   if (!nav.partial && (changed || book || nav.catalog)) delete s.changedDocument;
   if (changed) {
     s.place=(s.lesson.chapter || s.lesson.path)+(part?' · 小节 '+part.index:'');
@@ -1124,21 +1259,21 @@ async function step(tab,run,s,frames) {
     }
     // Retry a resource in a responding frame, never reload the parent or
     // navigate while an embedded document is missing.
-    const retry=frames.find(f=>f.resourceRetry && !f.q && !f.sheet);
-    if (retry && !s.paperOpen && !s.scanInfo.missingQuiz && !frames.some(f=>f.probe.quizHint)) {
-      const attempt=s.partialRetry ||= {count:0,after:now+15000};
-      if (attempt.count<2 && now>=attempt.after) {
-        attempt.count++;attempt.after=now+30000;
-        await act(tab,run,retry,'retryResource',{key:retry.resourceRetry});
-      }
-    }
+    await retryPartial(tab,run,s,frames,now);
     s.ready=null;
     log(s,'页面长时间未响应，已读取 '+frames.length+' 个页面，暂缓提交和换节');return;
   }
   s.partialRetry=null;
+  if (await expandCatalog(tab,run,s,frames,now)) return;
   const blocked=completion(frames,s);
   reconcileTasks(s,frames);
-  survey(s,frames);
+  const ctx=survey(s,frames);
+  const wasLoop=s.guard?.loop;
+  if (monitor(s,summarize(frames,s),nav.doc,now) && !wasLoop) {
+    s.counts.loops=s.guard.loops;
+    if (ctx) ctx.route.sweep=true;
+    log(s,'检测到重复操作且没有新进展，核对遗漏任务');
+  }
   if (!s.paperOpen && completedLesson(frames,s.expected)) return advance(tab,run,s,frames,'',true);
   if (blocked) s.ready=null;
   if (s.submitIntent && await confirmSubmission(tab,run,s,frames,nav,now)) return;
@@ -1241,7 +1376,7 @@ async function step(tab,run,s,frames) {
       log(s,'等待网站启用提交按钮 · 保留全卷作答');return;
     }
     if (sheet.ready && target) {
-      const key=JSON.stringify([sheet.key,target===sheet.submit]);
+      const key=JSON.stringify([paperRef(frame),sheet.key,target===sheet.submit]);
       const data={key:target,submit:target===sheet.submit,sheet:sheet.key};
       if (s.sheetReady?.key!==key) {
         await act(tab,run,frame,'revealSheet',data);
@@ -1400,6 +1535,10 @@ async function answerRow(tab,run,s,frames,f,learnedKey) {
       log(s,(detail.strict?'正在核对题目 · 双重复核 · ':'正在核对题目 · ')+label);
       await save(run.token,s);
       if (!q.blanks) p.learned=(await local.get(learnedKey))[learnedKey] || [];
+      if (!p.answerAI && !q.blanks) {
+        p.ai=await serviceKey(p,'ai');
+        if (p.online) p.brave=await serviceKey(p,'brave');
+      }
       const notes=p.answerAI || q.blanks?[]:await Promise.all(frames.map(frame=>act(tab,run,frame,'notes')));
       if (controller.signal.aborted) return;
       if (detail.strict) {
@@ -1674,11 +1813,33 @@ async function pulse(tab,url,discarded=false,frozen=false) {
           });
           if (!changed) return {active:false};
         }
-        if (await held(run.token) || frames.some(f=>f.editing)) {
+        const network=networkStep(s,frames,Date.now());
+        if (network && network!=='restored') {
+          cancelAnalysis(run.token);
+          s.recovery=null;s.isolateUntil=0;s.safeReload=false;
+          log(s,network==='offline'?'浏览器已离线，等待网络恢复':
+            frames.some(f=>f.login || f.needsUser)?'网络已恢复，等待登录或本人验证':
+            network==='waiting'?'等待网络和课程页面恢复':'网络已恢复 · 正在复核课程、播放器和未交练习');
+          if (network==='waiting' && !frames.some(f=>f.login || f.needsUser || f.editing) && !await held(run.token)) {
+            if (!s.outage.checked) {
+              s.watch=null;s.outage.checked=true;s.partialRetry=null;
+            }
+            trackPapers(s,frames);
+            await retryPartial(tab,run,s,frames,Date.now());
+            await checkProgress(tab,run,s,frames);
+            if (Date.now()-s.outage.probing>=45000)
+              log(s,'网络已恢复，页面仍不完整 · 继续扫描，保护本页答案');
+          }
+          if (!abandoned.has(run) && stableState()!==before) await save(run.token,s);
+          return {active:true};
+        }
+        if (network==='restored') log(s,'重连检查完成，继续本节');
+        const draft=frames.some(f=>f.outsideDraft);
+        if (draft || await held(run.token) || frames.some(f=>f.editing)) {
           if (s.recovery) cancelAnalysis(run.token);
           s.ready=null;s.sheetReady=null;s.recovery=null;s.endSince=null;s.manualReading=true;
           s.handoff=true;
-          log(s,'手动操作中 · 暂停翻页、填写和提交');
+          log(s,draft?'检测到未保存的手填内容 · 暂停翻页，保存或清空后继续':'手动操作中 · 暂停翻页、填写和提交');
         } else {
           s.handoff=false;
           s.waitActive=false;
@@ -1687,9 +1848,7 @@ async function pulse(tab,url,discarded=false,frozen=false) {
           else await continueIndependent(tab,run,s,frames);
           delete s.waitActive;
         }
-        s.safeReload=frames.some(f=>f.frame===0) && !s.paperOpen && !frames.some(f=>
-          f.partial || f.q || f.sheet || f.probe.quizHint || f.privateForm || f.needsUser || f.login || f.offline ||
-          f.probe.fields || f.probe.loading || f.probe.children.some(child=>child.role==='quiz'));
+        s.safeReload=safeReload(s,frames) && !frames.some(f=>f.probe.loading);
       }
     }
     catch (e) {log(s,e.message==='课程页面响应超时'?'页面长时间未响应，后台将重试':'课程页面正在变化，稍后重试');}
@@ -1717,11 +1876,11 @@ async function start(tabId) {
   const {threshold,screenshots,skipStuck}=prefs;
   const run={token:crypto.randomUUID(),active:true,url:u.href,origin:u.origin,scope:courseScope(u.href),threshold,screenshots,...playbackPrefs(prefs),skipStuck,courseId:u.searchParams.get('courseId')||u.searchParams.get('courseid')};
   let s=blankState();
-  if (!delayed && previous && sameLocation(previous.url,u.href)) {
+  if (previous && sameLocation(previous.url,u.href)) {
     const key=stateKey(previous.token);
     const prior=(await local.get(key))[key];
     if (prior?.topDoc && !prior.finished) {
-      const top=await bounded(chrome.scripting.executeScript({target:{tabId,frameIds:[0]},
+      const top=delayed?[]:await bounded(chrome.scripting.executeScript({target:{tabId,frameIds:[0]},
         func:()=>globalThis.courseAssistant?.documentKey}),2000).catch(()=>[]);
       const same=top[0]?.result===prior.topDoc && await readOwner()===tabId;
       if (same && prior.paperOpen || run.scope.course && (prior.checkpoint || prior.paperOpen)) {
@@ -1792,15 +1951,17 @@ async function handle(m,sender) {
   if (m.type==='view') return view();
   if (m.type==='report') return manualReport(m.tab);
   if (m.type==='settings') {
+    await control(migrateKeys);
     const {credentials,...prefs}=await settings();
-    return {...prefs,hasDeepseek:!!credentials?.deepseek,hasZhipu:!!credentials?.zhipu};
+    return {...prefs,ai:'',brave:'',routerKey:'',hasAi:!!credentials?.ai,hasBrave:!!credentials?.brave,
+      hasRouterKey:!!credentials?.routerKey,hasDeepseek:!!credentials?.deepseek,hasZhipu:!!credentials?.zhipu};
   }
   if (m.type==='testService') {
     const prefs=await settings();
     if (!configured(prefs)) throw Error('请先保存国内模型设置。');
     return testService(prefs,m.service);
   }
-  if (m.type==='testAI') return testConnection(m.key.trim(),!!m.vision);
+  if (m.type==='testAI') return testConnection(m.key.trim() || (m.saved?await serviceKey(await settings(),'routerKey'):''),!!m.vision);
   return control(()=>configure(m));
 }
 async function configure(m) {
@@ -1834,15 +1995,20 @@ async function configure(m) {
     return true;
   }
   if (m.type==='save') {
-    const {online,mute,brave,ai,model,bankText}=m;
+    const {online,mute,model,bankText}=m;
+    await migrateKeys();
     const prefs=await settings();
     const threshold=[30,90,180].includes(m.threshold)?m.threshold:prefs.threshold;
     const screenshots=m.screenshots??prefs.screenshots;
     const skipStuck=m.skipStuck??prefs.skipStuck;
-    const routerKey=m.routerKey?.trim()??prefs.routerKey;
     const provider=m.provider??(m.routerKey && !configured(prefs)?'router':prefs.provider);
     if (!['domestic','router'].includes(provider)) throw Error('未识别的模型设置');
     const credentials={...prefs.credentials};
+    for (const name of legacyKeys) {
+      const key=m[name]?.trim();
+      if (m['remove_'+name]) delete credentials[name];
+      else if (key) credentials[name]=await sealKey(name,key);
+    }
     for (const name of ['deepseek','zhipu']) {
       const key=m[name+'Key']?.trim();
       if (m['remove_'+name]) delete credentials[name];
@@ -1852,16 +2018,16 @@ async function configure(m) {
       }
     }
     const limits=limitsOf({dailyCents:m.dailyCents??prefs.dailyCents,faultCalls:m.faultCalls??prefs.faultCalls});
-    const enabled=provider==='router'?!!routerKey:!!(credentials.deepseek || credentials.zhipu);
+    const enabled=provider==='router'?!!credentials.routerKey:!!(credentials.deepseek || credentials.zhipu);
     const shareImage=!!(enabled && screenshots && (m.shareImage??(provider===prefs.provider && prefs.shareImage)));
     const run=await readRun();
-    const update={prefs:{online:!!online,mute:!!mute,brave:brave.trim(),ai:ai.trim(),model:model.trim(),bank:parseBank(bankText),threshold,screenshots,...playbackPrefs(prefs),skipStuck,routerKey,shareImage}};
+    const update={prefs:{online:!!online,mute:!!mute,model:model.trim(),bank:parseBank(bankText),threshold,screenshots,...playbackPrefs(prefs),skipStuck,shareImage}};
     const domestic=provider==='domestic' && enabled;
     Object.assign(update.prefs,{provider,credentials,...limits,questionImages:!!(domestic && (m.questionImages??prefs.questionImages)),
       choiceImages:!!(domestic && (m.choiceImages??prefs.choiceImages)),answerAI:!!(prefs.answerAI && domestic),
       answerMode:prefs.answerMode||'custom',randomFallback:prefs.randomFallback,strictReview:prefs.strictReview});
     if (run) cancelAnswer(run.token);
-    if (run && (prefs.routerKey!==routerKey || prefs.shareImage!==shareImage || prefs.provider!==provider ||
+    if (run && (prefs.shareImage!==shareImage || prefs.provider!==provider ||
         prefs.dailyCents!==limits.dailyCents || prefs.faultCalls!==limits.faultCalls ||
         JSON.stringify(prefs.credentials||{})!==JSON.stringify(credentials))) cancelAnalysis(run.token);
     if (m.speedLimit!==undefined) update.playback=playbackPrefs({...prefs,...m});

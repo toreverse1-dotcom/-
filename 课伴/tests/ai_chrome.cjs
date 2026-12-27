@@ -8,7 +8,7 @@ const src=path.resolve(__dirname,'../extension');
 const site='https://course.chaoxing.com';
 const other='https://lesson.chaoxing.com';
 const edge=process.argv.includes('--edge');
-const flow=['quiz','release','fixes','stability','mixed','formula','sections','report61','accuracy','permutations','review','fallback','continuity'].find(name=>process.argv.includes('--'+name));
+const flow=['guards','quiz','release','fixes','stability','mixed','formula','sections','report61','accuracy','permutations','review','fallback','continuity'].find(name=>process.argv.includes('--'+name));
 const background=process.argv.includes('--background') || !!flow;
 const domestic=process.argv.includes('--domestic');
 const chromeExe=edge?path.join(process.env['ProgramFiles(x86)'],'Microsoft/Edge/Application/msedge.exe'):
@@ -265,7 +265,8 @@ async function run() {
     await desk.locator('#clearKnowledge').click();
     await desk.locator('#clearKnowledge:disabled').waitFor({timeout:4000});
     assert.equal((await send('view')).reports,3);
-    assert.equal((await send('settings')).routerKey,'FAKE-LOCAL-TEST');
+    assert.equal((await send('settings')).hasRouterKey,true);
+    assert.equal((await send('settings')).routerKey,'');
     console.log('PASS recovery statistics, knowledge controls and independent reports');
     await page.goto(site+'/refresh');
     await start();

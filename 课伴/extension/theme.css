@@ -4,6 +4,9 @@
   --accent:#007968; --deep:#075b52; --soft:#e8f6f0; --danger:#a03629; --warn:#845220;
   --edge:#bdcfca; --ring:#057565; --round:16px;
   --shadow:0 2px 4px #1b4e3910,0 8px 20px #204d4005;
+  --settle:cubic-bezier(.2,.78,.24,1);
+  --spring:cubic-bezier(.26,1.48,.48,1);
+  --press:105ms; --respond:185ms; --enter:285ms;
   font:14px/1.55 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
   color:var(--ink); background:var(--paper);
   -webkit-font-smoothing:antialiased;
@@ -17,7 +20,8 @@ small{font-size:12px;line-height:1.65;color:var(--muted)}
 a{color:var(--deep);text-underline-offset:3px}
 button,select,textarea,input{font:inherit;color:inherit;min-width:0}
 button,select,label:has(input[type=checkbox]),summary{cursor:pointer;touch-action:manipulation}
-button,a,input,select,summary,textarea{transition:background-color .16s,border-color .16s,color .16s,box-shadow .16s}
+button,a,input,select,summary,textarea{
+  transition:background-color var(--respond),border-color var(--respond),color var(--respond),box-shadow var(--respond),scale var(--respond) var(--spring)}
 button{border:1px solid var(--edge);background:white;border-radius:10px;min-height:36px;padding:6px 13px;
   display:inline-flex;align-items:center;justify-content:center;gap:6px;color:var(--deep);font-weight:550}
 button:hover:enabled,summary:hover{background:var(--soft);border-color:#98bfb4}
@@ -41,4 +45,15 @@ progress::-webkit-progress-bar{background:#e0eae6;border-radius:10px}
 progress::-webkit-progress-value{background:var(--accent);border-radius:10px}
 time,progress,.wallet,#metrics,.stat,.rate,#context{font-variant-numeric:tabular-nums}
 ::selection{background:#bce8da;color:var(--ink)}
+@keyframes rise{from{opacity:.35;transform:translateY(6px)}}
+@keyframes reveal{from{opacity:.35}}
+@keyframes fillBar{from{clip-path:inset(0 100% 0 0 round 10px)}to{clip-path:inset(0 0 0 0 round 10px)}}
+@media(prefers-reduced-motion:no-preference){
+  :root:not([data-still]) :is(button:enabled,summary):active{scale:.97;transition-duration:var(--press)}
+  :root:not([data-still]) :is(button,summary,a) .icon{transition:transform var(--enter) var(--spring)}
+  :root:not([data-still]) button.primary:enabled:is(:hover,:focus-visible){box-shadow:0 4px 12px #00665733}
+  progress::-webkit-progress-value{transition:width .5s var(--settle)}
+}
+:root[data-still] *, :root[data-still] *::before, :root[data-still] *::after,
+:root[data-still] progress::-webkit-progress-value{transition:none!important;animation:none!important}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}

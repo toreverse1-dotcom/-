@@ -2,16 +2,23 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>课伴 · 0.10.0 连续学习</title>
+  <title>课伴 · 0.10.1 连续学习</title>
+  <script src="appearance.js"></script>
   <link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="panel.css">
+  <link rel="stylesheet" href="variants.css">
 </head>
 <body>
-  <header class="brand"><img src="book.svg" alt="" width="30" height="30"><h1>课伴</h1><span>v0.10.0</span></header>
+  <header class="brand"><img src="book.svg" alt="" width="30" height="30"><h1>课伴</h1><span>v0.10.1</span></header>
   <p class="notice" id="message" role="status"></p>
   <details id="history" name="drawer">
     <summary><span class="openLabel"><svg class="icon" aria-hidden="true"><use href="icons.svg#history"/></svg>记录<i id="reviewBadge" role="img" aria-label="有待复查项" title="有待复查项" hidden></i></span><span class="back"><svg class="icon" aria-hidden="true"><use href="icons.svg#chevron-left"/></svg>返回</span></summary>
     <div class="view">
       <h2 class="pageTitle" id="historyTitle">运行记录</h2>
+      <section class="card summaryBlock" id="completion" hidden>
+        <div class="row"><h2>课程核查清单</h2><button id="exportList">导出清单</button></div>
+        <p id="completionSummary"></p>
+        <ol id="completionList"></ol>
+      </section>
       <section class="card summaryBlock">
         <div id="counts"></div>
         <p id="monitor"></p>
@@ -24,6 +31,11 @@
     <summary><span class="openLabel"><svg class="icon" aria-hidden="true"><use href="icons.svg#settings"/></svg>设置</span><span class="back"><svg class="icon" aria-hidden="true"><use href="icons.svg#chevron-left"/></svg>返回</span></summary>
     <div class="view">
       <h2 class="pageTitle">高级设置</h2>
+      <fieldset class="card" id="appearance" aria-label="界面外观">
+        <label><input type="radio" name="uiTheme" value="glass"><span>晴空玻璃</span></label>
+        <label><input type="radio" name="uiTheme" value="celadon"><span>青瓷白</span></label>
+        <label><input type="radio" name="uiTheme" value="night"><span><svg aria-hidden="true" viewBox="0 0 360 144" preserveAspectRatio="xMaxYMid slice"><use href="horizon.svg#moon"/></svg>夜航</span></label>
+      </fieldset>
       <section class="card group">
         <button type="button" class="groupTitle" aria-expanded="true" aria-controls="modelSettings"><svg class="icon" aria-hidden="true"><use href="icons.svg#key"/></svg>模型与预算<svg class="icon" aria-hidden="true"><use href="icons.svg#chevron-down"/></svg></button>
         <div id="modelSettings" class="groupBody">
@@ -55,6 +67,7 @@
         <div id="router" hidden>
           <div class="row"><h2>OpenRouter 免费模型</h2><a href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">获取密钥 ↗</a></div>
           <input id="routerKey" type="password" placeholder="粘贴 OpenRouter 密钥（选填）" aria-label="OpenRouter 免费模型密钥" autocomplete="off">
+          <label class="check" hidden><input type="checkbox" id="remove_routerKey">移除 OpenRouter 密钥</label>
         </div>
         <small>填写密钥并保存后，所选服务可接收故障类别、进度摘要和可用操作。</small>
         <label class="check"><input id="shareImage" type="checkbox">允许在线 AI 分析故障截图</label>
@@ -75,6 +88,8 @@
         <label class="check"><input id="skipStuck" type="checkbox">优先继续下一节，未完成的记入待复查</label>
         <small>内容结束后等任务点同步，满 15 秒仍未确认才保存报告并尝试换节。其他卡顿先尝试恢复。取消勾选后等待完成确认。</small>
         <label class="check"><input id="mute" type="checkbox">有声播放受限时尝试静音播放</label>
+        <label class="check"><input id="uiMotion" type="checkbox" aria-describedby="uiMotionHint">界面动效</label>
+        <small id="uiMotionHint">控制山水动画和界面过渡，修改后自动保存。系统开启减少动态效果时保持静止。</small>
         </div>
       </section>
       <section class="card group">
@@ -83,9 +98,11 @@
           <label class="check"><input id="online" type="checkbox">联网搜索题目</label>
         <small>开启 AI 答题后，停用这里的联网搜索和 OpenAI。否则使用中文维基百科或 Brave。</small>
         <label>Brave Search API 密钥（选填）<input form="settings" id="brave" type="password" autocomplete="off"></label>
+        <label class="check" hidden><input type="checkbox" id="remove_brave">移除 Brave 密钥</label>
         <label>OpenAI API 密钥（选填）<input form="settings" id="ai" type="password" autocomplete="off"></label>
+        <label class="check" hidden><input type="checkbox" id="remove_ai">移除 OpenAI 密钥</label>
         <label>OpenAI 模型<input form="settings" id="model" type="text" autocomplete="off"></label>
-        <small>启用 AI 后会发送题目、选项和相关资料。密钥保存在本机浏览器，费用按服务商账户计。</small>
+        <small>关闭国内 AI 答题后，已配置的 OpenAI 会独立接收题目、选项和相关资料。关闭联网搜索不会停用 OpenAI，其费用不计入 DeepSeek 上限。</small>
         
         <label>我的题库（选填）<textarea id="bank" rows="4" spellcheck="false" placeholder="从表格复制「题目」「答案」两列，多选答案用 | 隔开。也支持 JSON。"></textarea></label>
         </div>
@@ -96,9 +113,20 @@
   <main class="view">
     <section class="session card">
       <div class="scenery">
+        <svg class="landscape" aria-hidden="true" viewBox="0 0 360 144" fill="none">
+          <use class="original" href="lake.svg#shores"/>
+          <use class="alpine" href="horizon.svg#alpine"/>
+          <use class="moon" href="horizon.svg#moon"/>
+          <use class="clouds" href="lake.svg#clouds"/>
+          <use class="glints" href="lake.svg#glints"/>
+          <g class="voyage"><use class="boat" href="lake.svg#boat"/></g>
+          <use class="birds" href="lake.svg#flock"/>
+          <use class="original" href="lake.svg#bank"/>
+        </svg>
         <h2 id="platform">课程状态</h2>
         <p id="status" role="status">读取中…</p>
         <p id="context"></p>
+        <progress id="taskProgress" aria-label="本页已完成任务点" hidden></progress>
       </div>
       <div class="actions">
         <button id="start" class="primary" disabled>开始无人值守</button>

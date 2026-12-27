@@ -62,13 +62,21 @@ export function locationKey(href) {
   const {scope,unit,page}=address(href);
   return JSON.stringify([scope,unit,page]);
 }
+export function waitForOriginal(s,frames,nav,href) {
+  const point=s.checkpoint;
+  if (!point?.part || point.doc===nav.doc || point.location!==locationKey(href) ||
+      !(s.paperOpen || s.awaitingSheet || s.submitIntent || Object.keys(s.savedRows||{}).length)) return false;
+  const part=frames.find(f=>f.part)?.part;
+  return part?.index!==point.part || part.count!==point.count ||
+    !!point.catalog && !frames.some(f=>f.catalog===point.catalog);
+}
 export function resumeTarget(s,frames,nav,href) {
   const point=s.checkpoint;
   if (!point || !point.part || point.doc===nav.doc || point.location!==locationKey(href)) return;
   const strip=frames.find(f=>f.part);
   if (!strip || !Number.isInteger(point.part) || point.part<1 || strip.part.index===point.part || point.part>strip.part.count ||
       strip.part.count!==point.count || point.catalog && !frames.some(f=>f.catalog===point.catalog)) return;
-  if (frames.some(f=>f.partial || f.needsUser || f.login || f.offline || f.editing || f.probe?.loading ||
+  if (frames.some(f=>f.partial || f.needsUser || f.login || f.offline || f.editing || f.dirty || f.probe?.loading ||
       f.q || f.sheet && !f.sheet.receipt || f.dialogState || f.failedAttempt)) return;
   return strip;
 }

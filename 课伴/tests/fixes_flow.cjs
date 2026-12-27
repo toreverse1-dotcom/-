@@ -26,7 +26,8 @@ module.exports=async({page,panel,w,tab,site,send,view})=>{
   await send('stop');
   console.log('PASS skip only the finished task in a mixed chapter');
   await setup({provider:'domestic',deepseekKey:'FAKE-PAID-TEST',zhipuKey:'FAKE-FREE-TEST',questionImages:false});
-  await send('answerAI',{enabled:true,randomFallback:true});
+  // Isolate image permission. Fallback may otherwise fill an unavailable image question.
+  await send('answerAI',{enabled:true,randomFallback:false});
   await w.evaluate(()=>{
     self.requests=[];
     self.fetch=async(url,opts)=>{

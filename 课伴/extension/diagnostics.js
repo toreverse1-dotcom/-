@@ -112,6 +112,8 @@ export function summarize(frames, state) {
     answer:sync?'第 '+count(sync.row)+' 题第 '+count(sync.slot)+' 空 · '+blankStatus(sync.problem)+' · 暂缓提交':answerSummary(state.answerInfo),
     method:['whole','scope','isolated'].includes(state.scanInfo?.mode)?state.scanInfo.mode:undefined,
     absent:count(state.scanInfo?.missing),quizHint:frames.some(f=>f.probe?.quizHint),
+    summaryOnly:frames.some(f=>f.unreadChild || f.maskedPaper || f.probe?.quizHint || f.q || f.sheet ||
+      f.privateForm || f.dirty || f.partial || f.isolated || f.probe?.children?.some(c=>c.role==='quiz' || c.role==='editor')),
     entry:frames.some(f=>f.partFooter)?'页底下一小节':frames.some(f=>f.part?.target)?'相邻小节标签':
       frames.some(f=>f.explicit)?'页底下一节':frames.some(f=>f.directory)?'目录下一节':undefined,
     phase, frames:frames.length, partial:frames.some(f=>f.partial),login:frames.some(f=>f.login), offline:frames.some(f=>f.offline),
@@ -247,7 +249,7 @@ export async function capture(tabId,run,frames,enabled) {
   if (!enabled) return {note:'已关闭自动截图'};
   const top=frames.find(f=>f.frame===0);
   if (!top) return {note:'主页面未返回，无法核对截图范围，仅记录过程'};
-  if (top.partial || top.isolated) return {note:'分框读取或页面不完整，未核实全部截图区域，仅记录过程'};
+  if (frames.some(f=>f.partial || f.isolated || f.unreadChild)) return {note:'分框读取或页面不完整，未核实全部截图区域，仅记录过程'};
   if (!top || frames.some(f=>f.login || f.privateForm || f.needsUser) || /\/(?:login|auth|signin|passport|payment)(?:\/|\.|$)/i.test(new URL(run.url).pathname)) {
     return {note:'登录、敏感表单或页面状态无法确认，仅记录过程'};
   }

@@ -38,8 +38,10 @@ function ordered(task) {
 async function ledger() {
   const raw=(await chrome.storage.local.get(ledgerKey))[ledgerKey];
   const day=dayInChina(Date.now());
-  if (raw && (!Number.isSafeInteger(raw.used) || raw.used<0 || !Number.isSafeInteger(raw.calls) ||
-      !Number.isSafeInteger(raw.faultCount) || raw.faultCount<0 || typeof raw.day!=='string' || raw.day>day)) {
+  if (raw!==undefined && (!Number.isSafeInteger(raw?.used) || raw.used<0 || !Number.isSafeInteger(raw.calls) || raw.calls<0 ||
+      !Number.isSafeInteger(raw.faultCount) || raw.faultCount<0 || typeof raw.day!=='string' ||
+      !/^\d{4}-\d\d-\d\d$/.test(raw.day) || raw.day>day || !Number.isFinite(Date.parse(raw.day)) ||
+      new Date(raw.day).toISOString().slice(0,10)!==raw.day)) {
     throw Error('预算记录或系统日期异常');
   }
   return raw?.day===day?raw:{day,used:0,calls:0,faultId:raw?.faultId||'',faultCount:raw?.faultCount||0};
@@ -55,6 +57,7 @@ export function reserve(prefs,faultId,amount,signal) {
     if (!Number.isSafeInteger(amount) || amount<=0) throw Error('无效预留金额');
     const data=await ledger();
     if (signal?.aborted) return {error:'已取消'};
+    const before={...data};
     if (data.used+amount>dailyCents*10000) return {error:'今日预算不足以预留本次费用'};
     if (faultId) {
       if (data.faultId!==faultId) { data.faultId=faultId;data.faultCount=0; }
@@ -64,6 +67,11 @@ export function reserve(prefs,faultId,amount,signal) {
     data.used+=amount;
     data.calls++;
     await chrome.storage.local.set({[ledgerKey]:data});
+    // The request cannot have left this worker until reserve resolves.
+    if (signal?.aborted) {
+      await chrome.storage.local.set({[ledgerKey]:before});
+      return {error:'已取消'};
+    }
     return {day:data.day,amount};
   });
 }

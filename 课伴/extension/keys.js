@@ -1,4 +1,4 @@
-// Only called from the extension service worker. Keep the two new secrets out
+// Only called from the extension service worker. Keep saved service keys out
 // of popup responses, logs, reports and plaintext preferences. The local profile
 // is still a trust boundary: anyone controlling the browser can use its keys.
 let opening;

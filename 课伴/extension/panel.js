@@ -15,6 +15,28 @@ function notify(message,error=false,source='') {
   $('message').textContent=message;
 }
 const tell=err=>notify(err.message || String(err),true);
+$('appearance').onchange=({target})=>{
+  const root=document.documentElement;
+  try {
+    localStorage.setItem('uiTheme',target.value);
+    root.dataset.theme=target.value;
+    if ($('message').dataset.source==='appearance') notify('外观已保存');
+  } catch {
+    $('appearance').querySelector('[value="'+root.dataset.theme+'"]').checked=true;
+    notify('界面外观未保存，请重试',true,'appearance');
+  }
+};
+$('uiMotion').checked=!document.documentElement.hasAttribute('data-still');
+$('uiMotion').onchange=({target})=>{
+  try {
+    localStorage.setItem(target.id,target.checked?'on':'off');
+    document.documentElement.toggleAttribute('data-still',!target.checked);
+    if ($('message').dataset.source==='appearance') notify('界面动效已保存');
+  } catch {
+    target.checked=!target.checked;
+    notify('界面动效未保存，请重试',true,'appearance');
+  }
+};
 function expand(button,open) {
   button.setAttribute('aria-expanded',String(open));
   $(button.getAttribute('aria-controls')).hidden=!open;
@@ -86,7 +108,7 @@ async function setup() {
     const label=n<1?n+' 秒 / 屏 · '+1/n+' 屏/秒':n+' 秒 / 屏';
     $('readSeconds').add(new Option(label,String(n)));
   }
-  for (const k of ['brave','ai','model','routerKey','speedLimit','readSeconds']) $(k).value=p[k];
+  for (const k of ['model','speedLimit','readSeconds']) $(k).value=p[k];
   for (const k of ['online','mute','screenshots','skipStuck','autoRead','shareImage','questionImages','choiceImages']) $(k).checked=!!p[k];
   renderServices();
   $('motion').checked=p.motion!==false;
@@ -97,10 +119,46 @@ async function setup() {
   await refresh();
 }
 let lastLog,lastCounts,refreshId=0,refreshing=false;
+let lastList;
+function renderList(list) {
+  const stamp=JSON.stringify(list);
+  if (lastList===stamp) return;
+  lastList=stamp;
+  $('completion').hidden=!list;
+  if (!list) {
+    $('completionList').replaceChildren();
+    $('exportList').onclick=null;
+    return;
+  }
+  const labels={verified:'已确认',left:'待完成',locked:'锁定',unknown:'未核实'};
+  const summary=[list.items.length?'已确认 '+list.verified+' 节 · 待完成 '+list.left+' 节 · 锁定 '+list.locked+' 节 · 未核实 '+list.unknown+' 节':'未取得完整目录，无法核实全课',
+    list.inaccessible && list.inaccessible+' 组目录未展开',list.queued && list.queued+' 项任务待回补',
+    list.skipped && list.skipped+' 条待复查记录'].filter(Boolean).join(' · ');
+  $('completionSummary').textContent=summary;
+  const lines=[summary];
+  $('completionList').replaceChildren(...list.items.map(item=>{
+    const li=document.createElement('li');
+    li.className=item.state;
+    li.textContent=[item.number?'第 '+item.number+' 节':'目录已不显示',labels[item.state],
+      item.remaining>0?'剩余 '+item.remaining+' 项':'',
+      item.missing?.length?'未访问小节 '+item.missing.join('、'):'',
+      item.pending?.length?'待复查小节 '+item.pending.join('、'):''].filter(Boolean).join(' · ');
+    lines.push(li.textContent);
+    return li;
+  }));
+  $('exportList').onclick=()=>{
+    const a=document.createElement('a');
+    a.download='课伴-课程核查清单.txt';
+    a.href=URL.createObjectURL(new Blob(['\uFEFF'+lines.join('\r\n')],{type:'text/plain;charset=utf-8'}));
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+  };
+}
 function renderCounts(state,speed) {
   const c=state?.counts;
   const rows=c?[
     speed,'切换 '+c.lessons+' 次','已答 '+c.answers+' 题','随机 '+(c.random||0)+' 题',
+    c.reconnects && '断线恢复 '+c.reconnects+' 次',c.loops && '循环排查 '+c.loops+' 次',
     c.candidates && '候选补答 '+c.candidates+' 题',c.retakes && '重做 '+c.retakes+' 次',
     c.checked && '本机计算 '+c.checked+' 题',c.reviewed && '双重复核 '+c.reviewed+' 题',
     c.rechecked && '已复答 '+c.rechecked+' 题',c.review && '待复查 '+c.review+' 题',
@@ -179,6 +237,7 @@ async function refresh() {
     (target && target!==state.speed?'（已请求 '+target+'×）':
       target && target<2 && state.speedChecked.limit>=2?'（可用最高档）':''):'';
   renderCounts(state,speed);
+  renderList(state?.checklist);
   if (run?.active && state?.wait && !state.handoff) {
     const {name,tries,until,working}=state.wait;
     $('monitor').textContent+=' · '+name+(until!=null?'，已检查 '+tries+' 次':
@@ -186,6 +245,12 @@ async function refresh() {
   }
   if (state?.draftWarning) $('monitor').textContent+=' · 本地答案备份未成功，请在网站暂存';
   const points=run?.active && recent?.total && !recent.absent?'本页完成 '+recent.done+' / '+recent.total:'';
+  const progress=$('taskProgress');
+  progress.hidden=!(points && recent.total>0 && Number.isFinite(recent.done) && recent.done>=0);
+  if (!progress.hidden) {
+    progress.max=recent.total;
+    progress.value=Math.min(recent.done,recent.total);
+  }
   const live=[points,run?.active && state?.speed?'实播 '+state.speed+'×':'',
     c?.answers?'已答 '+c.answers+' 题':'',state?.queued?'待回补 '+state.queued+' 项':''].filter(Boolean);
   $('context').textContent=run?.active?live.slice(0,2).join('  ·  '):!origin?'在课程标签页中打开课伴':
@@ -195,7 +260,7 @@ async function refresh() {
   $('alert').hidden=!attention;
   const alert=attention?$('monitor').textContent:'';
   if ($('alert').textContent!==alert) $('alert').textContent=alert;
-  $('reviewBadge').hidden=!(state?.skipped?.length || c?.review);
+  $('reviewBadge').hidden=!(state?.skipped?.length || c?.review || state?.checklist?.complete===false);
   $('historyTitle').textContent='运行记录'+(state?.skipped?.length?' · 待复查 '+state.skipped.length+' 项':'');
   $('stop').hidden=!run?.active;$('start').hidden=!!run?.active && tab?.id===owner;
   $('start').disabled=!origin || starting;
@@ -313,6 +378,14 @@ function renderServices() {
   $('provider').value=p.provider;
   $('dailyLimit').value=(p.dailyCents/100).toFixed(2);
   $('faultCalls').value=p.faultCalls;
+  for (const [name,saved] of Object.entries({brave:p.hasBrave,ai:p.hasAi,routerKey:p.hasRouterKey})) {
+    const input=$(name),remove=$('remove_'+name);
+    input.value='';input.disabled=false;
+    input.placeholder=saved?'已保存 · 留空保持原密钥':'粘贴密钥（选填）';
+    remove.checked=false;
+    remove.parentElement.hidden=!saved;
+    remove.onchange=()=>{input.disabled=remove.checked;markChanged();};
+  }
   for (const [name,{saved,label}] of Object.entries(services)) {
     const input=$(name+'Key');
     input.value='';
@@ -332,7 +405,7 @@ function syncImage() {
   $('dailyLimit').disabled=!domestic;
   $('testAI').hidden=domestic;
   const names=domestic?Object.keys(services).filter(activeKey).map(k=>services[k].label).join(' 或 '):
-    $('routerKey').value.trim()?'OpenRouter 和模型提供方':'';
+    !$('remove_routerKey').checked && ($('routerKey').value.trim() || preferences?.hasRouterKey)?'OpenRouter 和模型提供方':'';
   const enabled=$('screenshots').checked && !!names;
   $('shareImage').disabled=!enabled;
   if (!enabled) $('shareImage').checked=false;
@@ -382,7 +455,7 @@ for (const [name,{label}] of Object.entries(services)) {
 }
 async function allowRouter(key) {
   if (key && !await chrome.permissions.request({origins:['https://openrouter.ai/*']})) {
-    throw Error('使用免费模型需要允许访问 OpenRouter。清空密钥可使用本机恢复。');
+    throw Error('使用免费模型需要允许访问 OpenRouter。移除密钥可使用本机恢复。');
   }
 }
 $('testAI').onclick=async()=>{
@@ -394,8 +467,9 @@ $('testAI').onclick=async()=>{
   delete result.dataset.ok;
   result.textContent=vision?'正在用模拟图片测试…':'正在测试文字连接…';
   try {
-    await allowRouter(key);
-    const reply=await request({type:'testAI',key,vision});
+    if ($('remove_routerKey').checked) throw Error('请先撤销移除，再测试连接。');
+    await allowRouter(key || preferences.hasRouterKey);
+    const reply=await request({type:'testAI',key,vision,saved:preferences.hasRouterKey && !$('remove_routerKey').checked});
     if (id!==revision) return;
     result.dataset.ok=String(reply.ok);
     result.textContent=reply.message+(reply.ok?' 请保存设置。':'');
@@ -405,11 +479,15 @@ $('testAI').onclick=async()=>{
 };
 $('settings').onsubmit=async event=>{
   event.preventDefault();
+  const saves=document.querySelectorAll('button[type=submit]');
+  if (!preferences || saves[0].disabled) return;
+  for (const button of saves) button.disabled=true;
   try {
     const routerKey=$('routerKey').value.trim();
     const provider=$('provider').value;
     const domestic=provider==='domestic';
-    const data={provider};
+    const data={provider,remove_ai:$('remove_ai').checked,remove_brave:$('remove_brave').checked,
+      remove_routerKey:!domestic && $('remove_routerKey').checked};
     if (domestic) {
       data.questionImages=$('questionImages').checked;
       data.choiceImages=$('choiceImages').checked;
@@ -421,7 +499,7 @@ $('settings').onsubmit=async event=>{
         data['remove_'+name]=removing.has(name);
       }
       if (origins.length && !await chrome.permissions.request({origins})) throw Error('需要允许访问已配置的模型网站。');
-    } else await allowRouter(routerKey);
+    } else if (!data.remove_routerKey) await allowRouter(routerKey || preferences.hasRouterKey);
     const monitor={threshold:Number($('threshold').value),screenshots:$('screenshots').checked,
       skipStuck:$('skipStuck').checked,routerKey:domestic?preferences.routerKey:routerKey,shareImage:$('shareImage').checked,...data};
     await request({type:'save',online:$('online').checked,mute:$('mute').checked,ai:$('ai').value,brave:$('brave').value,model:$('model').value,bankText:$('bank').value,...monitor});
@@ -431,13 +509,23 @@ $('settings').onsubmit=async event=>{
     notify('设置已保存');
     revision++;
     $('testResult').dataset.ok='true';
-    const online=domestic?preferences.hasDeepseek || preferences.hasZhipu:routerKey;
+    const online=domestic?preferences.hasDeepseek || preferences.hasZhipu:preferences.hasRouterKey;
     const diagnosis=preferences.shareImage?'排查时可发送截图和摘要':online?'排查时只发送摘要':'使用本机恢复';
     const types=[preferences.questionImages && '填空题',preferences.choiceImages && '选择题和判断题'].filter(Boolean);
     $('testResult').textContent='已保存 · '+diagnosis+(types.length?' · 已允许发送'+types.join('、')+'配图':'');
   } catch(e){tell(e);$('testResult').dataset.ok='false';$('testResult').textContent=e.message;}
+  finally {for (const button of saves) button.disabled=false;}
 };
-setup().catch(tell);
+async function initialize() {
+  for (let attempt=0;attempt<3;attempt++) {
+    try {await setup();return;}
+    catch (e) {
+      if (preferences || attempt===2) {tell(e);return;}
+      await new Promise(resolve=>setTimeout(resolve,350*(attempt+1)));
+    }
+  }
+}
+void initialize();
 setInterval(async()=>{
   if (refreshing || starting) return;
   refreshing=true;

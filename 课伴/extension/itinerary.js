@@ -78,6 +78,7 @@ export function survey(s,frames) {
   const index=part?.index || 1;
   row.count=Math.max(row.count||1,part?.count||1);
   const slot=row.parts[index] ||= {jobs:{}};
+  if (part) slot.observed=true;
   const current=key+'/'+index;
   if (route.current!==current) {
     route.current=current;
@@ -116,14 +117,19 @@ export function markPart(s,ctx,state,label) {
 function unfinished(row) {
   return Object.values(row.parts).some(p=>p.state==='active' || p.state==='deferred');
 }
+function missingPart(row,i) {
+  const p=row.parts[i];
+  return !p || (row.count>1 && !p.observed && !p.state && !Object.keys(p.jobs).length);
+}
 function uncovered(row) {
-  return !!row.count && Object.keys(row.parts).length<row.count;
+  return !!row.count && (Object.keys(row.parts).length<row.count || missingPart(row,1));
 }
 // Select only from the latest live outline. An unreadable counter is not zero.
 // Prefer unvisited items over repeats so a persistently failing item cannot starve the rest.
 export function audit(ctx) {
   const {route,book,row,index,strip}=ctx;
   const outstanding=[],targets=[];
+  const items=[];
   let unknown=0,locked=0,verified=0;
   if (route.ambiguous) return {unknown:1,left:0,locked:0,verified};
   const visible=new Set();
@@ -136,30 +142,55 @@ export function audit(ctx) {
     const queued=ctx.queue?.filter(j=>j.section===item.key) || [];
     const conflict=queued.length>0 || Object.values(record.parts).some(p=>p.state==='deferred' || p.label) ||
       item.key===book.catalog && unfinished(record);
-    if (item.done && !conflict) {verified++;continue;}
-    if (item.locked) {locked++;continue;}
+    const entry={number:items.length+1,state:'unknown'};
+    items.push(entry);
+    if (item.done && !conflict) {entry.state='verified';verified++;continue;}
+    if (item.locked) {entry.state='locked';locked++;continue;}
     const missing=uncovered(record);
-    if (item.remaining>0 || conflict || missing) outstanding.push(item.key);
+    if (item.remaining>0 || conflict || missing) {
+      entry.state='left';
+      entry.remaining=item.remaining;
+      entry.missing=[];
+      for (let i=1;i<=(record.count||0);i++) if (missingPart(record,i)) entry.missing.push(i);
+      entry.pending=[...new Set([...queued.map(j=>j.index),...Object.keys(record.parts)
+        .filter(k=>['active','deferred'].includes(record.parts[k].state)).map(Number)])].sort((a,b)=>a-b);
+      outstanding.push(item.key);
+    }
     else unknown++;
     if (item.key===book.catalog || !item.target || record.tries>=2) continue;
     if (conflict || missing || item.remaining>0 || !record.count)
       targets.push({key:item.key,target:item.target,tries:record.tries,conflict,
         priority:queued.length?1:0,oldest:queued[0]?.added||0});
   }
-  for (const key of Object.keys(route.rows)) if (!visible.has(key)) unknown++;
-  const result={unknown,locked,verified,left:outstanding.length};
+  for (const key of Object.keys(route.rows)) if (!visible.has(key)) {
+    unknown++;
+    items.push({state:'unknown'});
+  }
+  const result={unknown,locked,verified,left:outstanding.length,items};
   // A direct link may land on the last tab. Inspect earlier tabs before leaving.
   const pending=ctx.queue?.filter(j=>j.section===book.catalog && j.revisits<2) || [];
   if (strip && (row.rewinds||0)<2 && (!row.done || unfinished(row) || pending.length)) {
     for (let i=1;i<index;i++) {
       const p=row.parts[i];
-      if (!p || p.state==='deferred' || p.state==='active' || pending.some(j=>j.index===i)) {
+      if (missingPart(row,i) || p.state==='deferred' || p.state==='active' || pending.some(j=>j.index===i)) {
         result.part=i;break;
       }
     }
   }
   result.target=targets.sort((a,b)=>a.tries-b.tries || a.priority-b.priority || a.oldest-b.oldest)[0];
   return result;
+}
+
+// Only ordinal positions and counts leave this module. A lost outline or a
+// collapsed group is a coverage gap and has no known number of sections.
+export function finishList(s,ctx,inaccessible=0,result=ctx && audit(ctx)) {
+  const {unknown,locked,left,verified,items}=result || {
+    unknown:Object.keys(s.route?.rows || {}).length,locked:0,left:0,verified:0,items:[]
+  };
+  const complete=!!(verified && !inaccessible && !unknown && !locked && !left &&
+    !s.queue?.length && !s.skipped?.length && !s.paperOpen);
+  return {items:items||[],unknown,locked,left,verified,inaccessible,complete,
+    queued:s.queue?.length||0,skipped:s.skipped?.length||0};
 }
 
 export function nextEmptyRetry(page,rows,trace,now,busyUntil) {

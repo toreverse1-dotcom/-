@@ -31,6 +31,23 @@ function install(t) {
   return {store,requests,responses,run};
 }
 
+test('预算账本异常时不能当作跨日清空',async t=>{
+  const {store}=install(t);
+  for (const bad of [{day:''},{day:'2025-02-30'},{calls:-1}]) {
+    store['diagnosisBudget.v1']={day:dayInChina(Date.now()),calls:1,used:10000,faultCount:1,...bad};
+    await assert.rejects(reserve(prefs,'other',1000),/异常/);
+  }
+});
+test('预留写入期间取消且未发请求，返还金额、次数和原故障额度',async t=>{
+  const {requests,run,store}=install(t),controller=new AbortController();
+  await reserve(prefs,'previous',1000);
+  const initial=structuredClone(store);
+  const save=chrome.storage.local.set;
+  chrome.storage.local.set=async data=>{await save(data);controller.abort();};
+  await run('new',{},null,controller.signal);
+  assert.equal(requests.length,0);
+  assert.deepEqual(store,initial);
+});
 test('预算精度、零开关、输入范围和北京时间零点',()=>{
   assert.equal(dayInChina(Date.parse('2026-03-20T15:59:59Z')),'2026-03-20');
   assert.equal(dayInChina(Date.parse('2026-03-20T16:00:00Z')),'2026-03-21');

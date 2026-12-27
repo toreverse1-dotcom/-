@@ -81,7 +81,7 @@ export async function advise(tab,choices,history,sample,apiKey,context={}) {
   const {domestic,faultId,deadline}=context;
   const prompt=promptData(issue(sample),sample,trail,choices);
   const allowedImage=shareImage && (domestic || apiKey) && !sample.login && !sample.needsUser &&
-    !sample.pendingAnswer && !sample.questions && !sample.offline;
+    !sample.pendingAnswer && !sample.questions && !sample.offline && !sample.summaryOnly && !sample.quizHint;
   const image=allowedImage && photo ? await prepareImage(photo):null;
   let note=shareImage && !image?'本次没有可发送的截图，使用运行摘要':'';
   const fallback=reason=>({action:first,source:'本机恢复策略',note:reason});

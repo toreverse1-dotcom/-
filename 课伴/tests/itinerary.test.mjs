@@ -1,12 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {survey,audit,markPart,nextEmptyRetry,queueTasks,reconcileTasks,registerVisit} from '../extension/itinerary.js';
+import {survey,audit,markPart,nextEmptyRetry,queueTasks,reconcileTasks,registerVisit,finishList} from '../extension/itinerary.js';
 import {paperRef,acceptsReceipt,receiptEvidence,trackPapers} from '../extension/progress.js';
 import {observe} from '../extension/diagnostics.js';
 
 const row=(key,remaining=0,locked=false)=>({key:String(key),remaining,done:remaining===0,locked,target:'handle-'+key});
 const view=(rows,catalog,part)=>({frame:0,ancestry:[],outline:rows,catalog:String(catalog),part,
   progress:{total:0,done:0},jobs:[]});
+test('最终清单分列未读小节、待回补任务和锁定节，不泄露链接或课名',()=>{
+  const s={skipped:[]};
+  const rows=[row(1),row(2,1),row(3,1,true),row(4,null)];
+  survey(s,[view([...rows,row(5)],2)]);
+  const f=view(rows,2,{index:3,count:3});
+  f.jobs=[{id:'secret',kind:'work',done:false}];
+  const ctx=survey(s,[f]);
+  queueTasks(s,[f],'task','private chapter',1);
+  const list=finishList(s,ctx);
+  assert.deepEqual(list.items.map(i=>i.state),['verified','left','locked','unknown','unknown']);
+  assert.deepEqual(list.items[1].missing,[1,2]);
+  assert.deepEqual(list.items[1].pending,[3]);
+  assert.equal(list.verified,1);
+  assert.equal(list.unknown,2);
+  assert(!/secret|private|handle-/.test(JSON.stringify(list)));
+});
+test('部分目录、无目录和无法展开的目录绝不判全课完成',()=>{
+  const s={};
+  const ctx=survey(s,[view([row(1)],1)]);
+  const list=finishList(s,ctx,2);
+  assert.equal(list.inaccessible,2);
+  assert.equal(list.complete,false);
+  assert.equal(finishList(s).complete,false);
+  assert.equal(finishList({},undefined).complete,false);
+  assert.equal(finishList(s,ctx).complete,true);
+});
 test('从中间开始，回补未完成项，锁定和未知项不计入完成',()=>{
   const s={skipped:[]};
   const rows=[row(1,2),row(2,2,true),row(3,null),row(4)];

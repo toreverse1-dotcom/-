@@ -4,6 +4,29 @@ import {compatiblePage,courseScope,sameLocation,resumeOwner,locationKey,resumeTa
   waitStage,failedSubmission,independentTask} from '../extension/continuity.js';
 import {survey,audit,queueTasks,reconcileTasks,registerVisit,markPart} from '../extension/itinerary.js';
 import {summarize} from '../extension/diagnostics.js';
+import * as continuity from '../extension/continuity.js';
+import * as progress from '../extension/progress.js';
+
+test('断点恢复期间先显示别的小节或标签数量改变，原卷仍受保护',()=>{
+  const s={checkpoint:{doc:'old',location:locationKey(url),part:2,count:3,catalog:'x'},awaitingSheet:true};
+  const nav={doc:'new',catalog:'x',part:{index:1,count:2}};
+  for(const part of [null,{index:1,count:3},{index:2,count:2}])
+    assert.equal(continuity.waitForOriginal(s,[{...nav,part}],nav,url),true);
+  assert.equal(continuity.waitForOriginal(s,[{...nav,part:{index:2,count:3}}],nav,url),false);
+  assert.equal(continuity.waitForOriginal({...s,awaitingSheet:false},[nav],nav,url),false);
+});
+test('同文档换作业不能沿用旧回执，一份交卷只清一份草稿',()=>{
+  const f={doc:'a',frame:1,origin:'https://course.chaoxing.com',path:'/work?workId=1',sheet:{key:'k'}};
+  const other={...f,path:'/work?workId=2'};
+  const ref=progress.paperRef(f),paper={frame:'a',key:'k',ref,received:true};
+  const a=JSON.stringify([ref,1,'x']),b=JSON.stringify([progress.paperRef(other),1,'x']);
+  const s={savedRows:{[a]:{},[b]:{}}};
+  progress.clearDrafts(s,paper);
+  assert.deepEqual(Object.keys(s.savedRows),[b]);
+  assert.equal(progress.samePaper(paper,other),false);
+  assert.equal(progress.samePaper(paper,f),true);
+  assert.equal(progress.samePaper(paper,{...f,q:{row:0}}),false);
+});
 
 const url='https://course.chaoxing.com/work?courseId=94&chapterId=2&clazzid=3&cpi=4&workId=5';
 const run={url,origin:new URL(url).origin,scope:courseScope(url),active:true};

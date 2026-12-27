@@ -45,6 +45,17 @@ export function paperRef(f) {
 }
 
 const samePath=(a,b)=>Array.isArray(a) && a.length===b?.length && a.every((v,i)=>v===b[i]);
+export function samePaper(paper,f) {
+  return !!f && f.doc===paper.frame && f.sheet?.key===paper.key && !f.q &&
+    !f.sheet.pending && !f.sheet.missing && !f.sheet.unreadable && (!paper.ref || paperRef(f)===paper.ref);
+}
+export function clearDrafts(state,paper,row) {
+  if (!paper?.ref) return;
+  const prefix=JSON.stringify(row==null?[paper.ref]:[paper.ref,row]).slice(0,-1)+',';
+  for (const id of Object.keys(state.savedRows||{})) {
+    if (id.startsWith(prefix)) delete state.savedRows[id];
+  }
+}
 function conflictingWork(paper,f) {
   if (!paper.ref || !f.path || !/^https?:/.test(f.origin)) return false;
   const ids=JSON.parse(paper.ref)[2];
@@ -57,7 +68,7 @@ function receiptFrame(paper,frames,now) {
     if (!f.receiptId || paper.prior.includes(f.receiptId)) return false;
     if (f.doc===paper.frame) {
       if (conflictingWork(paper,f)) return false;
-      if (f.sheet?.key===paper.key || f.sheet?.resultView) return true;
+      if (samePaper(paper,f) || f.sheet?.resultView) return true;
       return !f.q && !f.sheet?.count;
     }
     if (!original && paper.ref && paperRef(f)===paper.ref && f.sheet?.receipt &&
@@ -127,6 +138,7 @@ export function trackPapers(state,frames) {
     const {sheet,doc}=f;
     if (!sheet) continue;
     const ref=paperRef(f);
+    for (const row of sheet.editedRows||[]) clearDrafts(state,{ref},row);
     if (ref && (!sheet.receipt || sheet.resultView || !sheet.count)) {
       const old=Object.keys(held).filter(k=>refs[k]===ref && !frames.some(item=>item.doc===k));
       if (old.length===1 && !frames.some(item=>item.partial)) delete held[old[0]];

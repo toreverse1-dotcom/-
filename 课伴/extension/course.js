@@ -113,6 +113,25 @@
     });
     return rows;
   }
+  // Restrict disclosure to catalog containers, never course links or resource controls.
+  function collapsedGroups() {
+    const tree=document.querySelector('#coursetree,.posCatalog_list,.posCatalog');
+    if (!tree || !visible(tree)) return [];
+    return all(tree,'details > summary,[aria-expanded],.posCatalog_title .arrow,.posCatalog_head .arrow,.chapter-toggle')
+      .flatMap((el,i)=>{
+        if (!active(el) || el.closest('a,form,[role=dialog],.posCatalog_select,.locked,[aria-disabled=true]') ||
+            el.querySelector('a[href],.posCatalog_name')) return [];
+        const details=el.matches('summary') && el.parentElement;
+        const controls=el.getAttribute('aria-controls');
+        const area=details || document.getElementById(controls||'') || el.closest('.posCatalog_title,.posCatalog_head')?.nextElementSibling;
+        const closed=details?!details.open:el.getAttribute('aria-expanded')==='false' ||
+          area && tree.contains(area) && !visible(area) && area.querySelector('.posCatalog_select');
+        const pending=!closed && !!(area || controls) &&
+          (!area?.querySelector('.posCatalog_select') || area?.getAttribute('aria-busy')==='true');
+        if (!closed && !pending || area && !tree.contains(area)) return [];
+        return [{target:id(el),index:i,el,pending}];
+      });
+  }
   function canNavigate(el) {
     if (!el || !active(el) || el.closest('.disabled,.locked,[disabled],[aria-disabled="true"],[role="dialog"],form')) return false;
     const link=el.closest('a[href]');
@@ -229,8 +248,17 @@
   const selectedSelector='[aria-checked="true"],[aria-pressed="true"],[aria-selected="true"],[data-selected="true"],.selected,.checked,.active,.cur,.on,.check_answer_cur,.check_answer_on,.check_answer_dx_check,.check_answer_pd_check';
   const checked=el=>el.matches('input')?el.checked:el.hasAttribute('aria-checked')?el.getAttribute('aria-checked')==='true':
     el.matches(selectedSelector) || !!el.querySelector(selectedSelector);
-  const filledRows=new WeakMap();
+  let filledRows=new WeakMap();
   const userEdits=new WeakSet();
+  const editedFields=new WeakSet(),observedFields=new WeakSet();
+  function trackBlank(field) {
+    const el=currentField(field);
+    if (!el || observedFields.has(el)) return;
+    observedFields.add(el);
+    el.addEventListener('input',event=>{
+      if (event.isTrusted) editedFields.add(field.group || el);
+    },true);
+  }
   const recoveredChoices=new WeakMap();
   let deferredRows=new WeakMap(),sessionToken,resumeToken;
   const retryable=new WeakMap(),retried=new WeakMap();
@@ -633,11 +661,12 @@
       deferredRows.set(q.box,saved.key);
       return reason;
     };
+    if (editedFields.has(field.group || field)) return false;
     if (!saved.owned[i] || saved.retried.has(i) || !['empty','sync'].includes(problem)) return fail(problem);
     const el=await openSlot(field,Date.now()+700);
     if (!el) return fail('editor');
     if (token && (token!==sessionToken || await chrome.runtime.sendMessage({type:'checkSession',token}).catch(()=>false)!==true)) return false;
-    if (!q.box.isConnected || !el.isConnected || !frameVisible() || needsUser() ||
+    if (handsOn() || editedFields.has(field.group || field) || !q.box.isConnected || !el.isConnected || !frameVisible() || needsUser() ||
         currentField(field)!==el || !painted(q.box) || el.disabled || el.readOnly) return false;
     const other=plainAnswer(submitField(field,saved)?.value || '');
     if (other && other!==expected) return fail('different');
@@ -693,6 +722,7 @@
       accent(el);
     }
     const expected=before.map((v,i)=>v || values[i].trim());
+    fields.forEach(trackBlank);
     filledRows.set(q.box,{key:signature(q),values:expected,token,owned:before.map(v=>!v),retried:new Set()});
     return payload.keep?'preserved':'filled';
   }
@@ -974,6 +1004,7 @@
         .replace(/(?:^|[^\d])0(?:道|个)?题(?:目)?(?:尚)?未(?:作答|答完|完成|答|做)/g,'')
         .replace(/(?:未答题数|未答|未作答|未完成)[:：]?0(?!\d)(?:道|个)?(?:题)?/g,'');
       if (!explicit && !/(?:是否|确认|确定|要|即将|请问|确定要).{0,24}(?:提交|交卷)|(?:提交|交卷)(?:后|吗|么|确认|[？?])|(?:提交作业|提交答案|交卷)[？?]/.test(message)) continue;
+      if (dialog && /意见|反馈|评价|举报|评论|申诉|留言|问卷调查|讨论|笔记/.test(message)) continue;
       seen.push(id(el));
       if (/删除|付款|支付|订单|授权|退出|验证码|实名|人脸|安全验证|未[答做填选]|未完成|未作答|没有(?:作答|完成|答)|漏[答做]|未全部|未提交的|(?:尚有|还有)[1-9]\d*道?题/.test(message)) {
         state='warning';continue;
@@ -1000,7 +1031,7 @@
     return path;
   }
   // Keep full signatures inside the frame. Only the compact revision goes to the worker.
-  let sheetRevision=0,previousRows=[],manualRevision=0,lastManual='';
+  let sheetRevision=0,previousRows=[],manualRevision=0,lastManual='',issuedSheet,previousWork;
   function sheetKey(rows) {
     const keys=rows.map(row=>row && signature(row));
     if (keys.length!==previousRows.length || keys.some((key,i)=>key!==previousRows[i])) {
@@ -1049,6 +1080,19 @@
     const leafSet=new Set(blocks);
     for (const el of blocks) for (let p=el.parentElement;p;p=p.parentElement) leafSet.delete(p);
     const leaves=[...leafSet];
+    if (leaves.length) {
+      // SPA navigation can reuse the question nodes and text. Ignore tracking
+      // parameters, but discard old verification when the worksheet ID changes.
+      const work=JSON.stringify([...new URLSearchParams(location.search)]
+        .filter(([k])=>/^(workid|workanswerid|quizid|paperid|testid)$/i.test(k))
+        .map(([k,v])=>[k.toLowerCase(),v]).sort());
+      if (previousWork!==undefined && previousWork!==work) {
+        previousRows=[];issuedSheet=null;
+        filledRows=new WeakMap();deferredRows=new WeakMap();
+        for (const box of leaves) {retryable.delete(box);retried.delete(box);recoveredChoices.delete(box);}
+      }
+      previousWork=work;
+    }
     const failures=new Map();
     const rows=leaves.map(el=>{
       try {
@@ -1070,7 +1114,8 @@
       }
       if (retryable.get(row.box)===resumeToken) retryable.set(row.box,sessionToken);
     }
-    let receipt=all(document,'[role="status"],.submit-result,.workResult,.result-title,.test-result,.layui-layer-msg,.ant-message-success,[role="alert"]').find(el=>visible(el) && /^(?:作业|练习|测验|试卷|恭喜[，,]?)?(?:已提交|提交成功|交卷成功|作答完成|本次练习已完成)[！!。]?$/.test(text(el)));
+    const receipts=all(document,'[role="status"],.submit-result,.workResult,.result-title,.test-result,.layui-layer-msg,.ant-message-success,[role="alert"]').filter(el=>visible(el) && /^(?:作业|练习|测验|试卷|恭喜[，,]?)?(?:已提交|提交成功|交卷成功|作答完成|本次练习已完成)[！!。]?$/.test(text(el)));
+    let receipt=receipts.find(el=>!issuedSheet?.prior.has(el));
     // Graded pages can drop all the old question wrappers or retain static
     // option lists. Require both visible grade and answer text, never full marks alone.
     const body=document.body;
@@ -1082,10 +1127,24 @@
       (/work|quiz|exercise|testpaper/i.test(location.pathname) || leaves.some(el=>el.closest('form,.mark_table,.workArea')) || !!findButton(document,nextPattern)));
     if (!sheet && !(leaves.length===1 && !rows[0] && /填空题/.test(text(leaves[0]))))
       return {q:rows.find(Boolean),sheet:null,receipt};
+    const editedRows=[];
+    for (const [index,row] of rows.entries()) {
+      const saved=row && filledRows.get(row.box);
+      if (!row?.fields || !saved?.values || saved.token!==sessionToken || saved.key!==signature(row)) continue;
+      if (row.fields.some((field,i)=>editedFields.has(field.group || field) && fieldText(field)!==saved.values[i])) {
+        userEdits.add(row.box);
+        saved.edited=true;
+        delete saved.failed;
+        deferredRows.set(row.box,saved.key);
+        retryable.delete(row.box);
+        editedRows.push(index);
+      }
+    }
     const verified=q=>{
       const saved=filledRows.get(q.box);
       if (q.fields) {
         if (saved?.key!==signature(q) || saved.token!==sessionToken) return false;
+        if (saved.edited) return false;
         // Some rich editors use unnamed mirrors. Trust them only when another
         // slot on this question has actually propagated one of our answers.
         saved.mirrors ||= q.fields.some((field,i)=>{
@@ -1105,8 +1164,12 @@
     const index=rows.findIndex(q=>q && !verified(q) && !deferred(q));
     let q=index>=0 && !resultView?rows[index]:null;
     if (q) q.row=index;
-    const submitControl=all(document,submitSelector).find(el=>
-      visible(el) && sheetSubmitPattern.test(text(el).replace(/\s/g,'')) && !el.closest(dialogs) && !leaves.some(box=>box.contains(el)));
+    const candidates=all(document,submitSelector).filter(el=>
+      visible(el) && sheetSubmitPattern.test(text(el).replace(/\s/g,'')) && !el.closest(dialogs));
+    // Some pages place the only whole-paper submit inside a question.
+    // Never treat ambiguous per-question controls as permission to submit.
+    const submitControl=candidates.find(el=>!leaves.some(box=>box.contains(el))) ||
+      (candidates.length===1 && candidates[0]);
     const submit=enabledButton(submitControl)?submitControl:null;
     const nextQuestion=findButton(document,/^下一题[›>»→]?$/);
     const total=all(document,'[data-question-count],.question-total,.totalNum,.mark_info,.mark_summary,.work-info,.test-info').filter(visible)
@@ -1119,7 +1182,8 @@
       if (filledRows.get(row.box)?.failed) return;
       const selected=row.choices.filter(c=>checked(c.el)).length;
       const values=row.fields?.map(fieldText);
-      if (values?values.every(Boolean):selected>0 && (row.multi || selected===1)) manualRows.push(i+1);
+      if (values?values.every((value,k)=>value && !blankProblem(row.fields[k],value,filledRows.get(row.box)||{})):
+          selected>0 && (row.multi || selected===1)) manualRows.push(i+1);
       else if (!selected && !values?.some(Boolean) && retryable.get(row.box)===sessionToken) retryRows.push(i+1);
     });
     const pending=pendingRows.length;
@@ -1142,17 +1206,27 @@
         layout:controlLayout(el,controls,fields),pictures:all(el,'img,canvas').length,fields:fields.length}];
     }).slice(0,8):undefined;
     const complete=!q && !pending && !unreadable && rows.length>0;
-    if (!q && !receipt && !missing && sessionToken) {
+    const key=sheetKey(rows);
+    if (receipt && !resultView && (q || pending || unreadable || missing ||
+        hasAttemptControls() && issuedSheet?.key!==key)) receipt=null;
+    // The content script rechecks the DOM before navigation. Keep a brief
+    // success toast valid for this unchanged, fully read-back attempt only.
+    if (issuedSheet?.key===key) {
+      if (!complete || missing) issuedSheet=null;
+      else if (receipt) issuedSheet.ack=id(receipt);
+    }
+    const ack=issuedSheet?.key===key && issuedSheet.ack;
+    if (!q && !receipt && !ack && !missing && sessionToken) {
       const retry=rows.findIndex(row=>row && !deferred(row) && filledRows.get(row.box)?.retryToken===sessionToken);
       if (retry>=0) {
         q=rows[retry];q.row=retry;q.recheck=true;
       }
     }
-    return {q,rows,submit,nextQuestion,leaves,receipt,sheet:{count:rows.length,missing,unreadable,issues,pending,syncIssue,
-      pendingRows,retryRows,manualRows,manualRevision,resultView,
-      ready:complete && !q,receipt:!!receipt,
+    return {q,rows,submit,nextQuestion,leaves,receipt,receipts,ack,sheet:{count:rows.length,missing,unreadable,issues,pending,syncIssue,
+      pendingRows,retryRows,manualRows,manualRevision,resultView,editedRows,
+      ready:complete && !q,receipt:!!(receipt || ack),
       hasSubmit:!!submitControl,submit:submit && id(submit),nextQuestion:nextQuestion && id(nextQuestion),
-      key:sheetKey(rows)}};
+      key}};
   }
   const question=()=>quizPage().q;
   function videos() { return all(document,'video,audio[controls],.ans-attach-ct audio').filter(v=>visible(v) && !completedTask(v)); }
@@ -1249,7 +1323,9 @@
   }
   function probe(page) {
     const fields=all(document,blankSelector).filter(painted);
-    return {ready:document.readyState,children:childFrames(),blocks:page.leaves?.length || Number(!!page.q),
+    const children=childFrames();
+    return {ready:document.readyState,children,hiddenChildren:document.querySelectorAll('iframe,frame').length-children.length,
+      blocks:page.leaves?.length || Number(!!page.q),
       loading:all(document,'[aria-busy="true"],.loading,.loading-mask').some(visible),
       fields:fields.length,editors:fields.filter(el=>el.tagName==='IFRAME').length,
       images:all(document,'img,canvas').filter(img=>visible(img) || img.closest(quizSelector) && painted(img)).length,
@@ -1321,6 +1397,23 @@
       if (button) return button;
     }
   }
+  function unsavedInput() {
+    return all(document,'textarea,input:not([type="hidden"]),[contenteditable="true"]').some(el=>
+      el.isContentEditable ? !!text(el) : /^(?:checkbox|radio)$/.test(el.type) ? el.checked!==el.defaultChecked :
+        el.type==='file' ? !!el.files.length : el.value!==el.defaultValue && !/^(?:button|submit|range|color)$/.test(el.type));
+  }
+  function outsideDraft(page) {
+    // Exclude worksheet fields (including rich editor mirrors) and player controls.
+    return all(document,'textarea,input:not([type]),input[type=text],input[type=file],[contenteditable=true],[contenteditable=""]').some(el=>{
+      if (el.disabled || el.readOnly || page.leaves?.some(box=>box.contains(el)) ||
+          el.closest('[role=search],.video-js,.vjs-control-bar') || !painted(el)) return false;
+      return el.isContentEditable?!!text(el):el.type==='file'?!!el.files.length:!!el.value && el.value!==el.defaultValue;
+    });
+  }
+  function brokenResource() {
+    return all(document,'.video-js,.video-player,[data-player],.docViewer,#viewerContainer,[data-document-viewer],.load-error,.error-page')
+      .some(box=>visible(box) && /(?:视频|文档|课件|资源|页面|网络|内容)?(?:加载失败|加载异常|无法加载|连接失败|连接超时)|网络异常|failed to load/i.test(text(box).slice(0,160)));
+  }
   function snapshot(site,token,checkConfirmation=true,resume) {
     if (token && token!==sessionToken) {
       resumeToken=resume && resume===sessionToken?resume:null;
@@ -1342,10 +1435,11 @@
       resourceRetry:resource && id(resource),confirm:prompt?.button && id(prompt.button),
       dialogState:prompt?.state || undefined,priorButtons:prompt?.seen.length?prompt.seen:undefined,
       failedAttempt:failure?{id:id(failure.box),button:failure.button && id(failure.button),barred:failure.barred}:undefined,
-      receiptId:page.receipt && id(page.receipt),rejection:checkConfirmation && rejectedSubmission(),
+      receiptId:page.receipt?id(page.receipt):page.ack || undefined,rejection:checkConfirmation && rejectedSubmission(),
       attemptOpen:checkConfirmation && hasAttemptControls(),
       ancestry:framePath(),probe:probe(page),local:nav.local,partFooter:nav.partFooter,
-      outline:outline(nav),jobs:taskList(),
+      outline:outline(nav),jobs:taskList(),dirty:unsavedInput(),outsideDraft:outsideDraft(page),broken:brokenResource(),
+      folds:nav.strict?collapsedGroups().map(({target,index,pending})=>({target,index,pending})):[],
       timed:timed && {key:timed.key,index:timed.index,count:timed.count,delay:timed.delay},
       part:nav.part?{index:nav.part.index,count:nav.part.count,label:nav.part.label,
         target:nav.part.button && id(nav.part.button)}:null,
@@ -1604,6 +1698,26 @@
     if (handsOn()) return interrupted;
     enabled=payload?.motion!==false;
     const stamp=epoch;
+    if (action==='expandCatalog') {
+      if (!await stillMine(token,stamp) || !navigator.onLine || handsOn()) return false;
+      const group=collapsedGroups().find(g=>g.target===payload.target && g.index===payload.index);
+      const {q,sheet}=quizPage();
+      if (!group || group.pending || q || sheet && !sheet.receipt) return false;
+      group.el.click();
+      return true;
+    }
+    if (action==='reloadResource') {
+      if (payload.doc!==doc || !await stillMine(token,stamp) || !navigator.onLine || handsOn() ||
+          document.readyState!=='complete' || unsavedInput() || needsUser() ||
+          document.querySelector('input[type=password],input[autocomplete=one-time-code]')) return false;
+      const nav=navigation(),page=quizPage(),info=probe(page);
+      if (nav.catalog!==payload.catalog || nav.part?.index!==payload.part || page.q || page.sheet ||
+          info.fields || info.blocks || info.quizHint || info.hiddenChildren ||
+          info.children.some(c=>c.role==='quiz' || c.role==='editor') ||
+          info.children.map(c=>c.i).join(',')!==payload.children) return false;
+      location.reload();
+      return true;
+    }
     let target;
     if (action==='revisit') {
       const nav=navigation();
@@ -1641,7 +1755,7 @@
       else if (!await guide(target,0,['sheet','confirmSheet'].includes(action))) return interrupted;
       if (!target.isConnected || !await stillMine(token,stamp)) return interrupted;
     }
-    return perform(action,payload,token);
+    return navigator.onLine || action==='notes'?perform(action,payload,token):interrupted;
   }
   async function perform(action, payload, token) {
     if (token && sessionToken && token!==sessionToken) return false;
@@ -1673,6 +1787,7 @@
     }
     const navigationPage=['next','part','defer','reveal','revisit','returnPart'].includes(action)?quizPage():null;
     if (navigationPage) {
+      if (outsideDraft(navigationPage)) return false;
       const {sheet}=navigationPage;
       if (sheet && !sheet.receipt && (sheet.pending || sheet.unreadable || sheet.missing ||
           !sheet.ready || sheet.hasSubmit || sheet.nextQuestion)) return false;
@@ -1877,9 +1992,13 @@
     if (action === 'sheet' || action==='revealSheet') {
       const page=quizPage(), target=payload.submit?page.submit:page.nextQuestion;
       if (payload.rejection && rejectedSubmission()!==payload.rejection) return false;
-      if (!page.sheet?.ready || page.sheet.key!==payload.sheet || page.sheet.receipt || !target || id(target)!==payload.key) return false;
+      if (!page.sheet?.ready || page.sheet.key!==payload.sheet || page.sheet.receipt || !target || id(target)!==payload.key ||
+          action==='sheet' && page.sheet.missing) return false;
       if (!animate()) target.scrollIntoView({block:'center',behavior:'instant'});
-      if (action==='sheet' && !page.sheet.missing) target.click();
+      if (action==='sheet') {
+        if (payload.submit) issuedSheet={key:page.sheet.key,prior:new WeakSet(page.receipts)};
+        target.click();
+      }
       return true;
     }
     if (action === 'next' || action==='reveal') {
@@ -1949,14 +2068,13 @@
         if (page.sheet?.key!==payload.sheet || page.receipt || failedAttempt() || !navigator.onLine) return false;
         q=page.rows[payload.row];
         const current=attemptRow(q);
-        if (!current?.size || current.tag!==payload.tag || current.selected.join(',')!==payload.before.join(',') ||
-            findButton(q.box,sheetSubmitPattern)) return false;
+        if (!current?.size || current.tag!==payload.tag || current.selected.join(',')!==payload.before.join(',')) return false;
         q.row=payload.row;q.recheck=true;
         payload.key=questionKey(q);
       } else q=question();
       if (!q || questionKey(q)!==payload.key || (submitted && submitted===payload.attempt)) return false;
       if (payload.resumeTag!=null && (userEdits.has(q.box) || rowTag(q)!==payload.resumeTag || q.fields?.some(el=>fieldText(el)) ||
-          q.choices.some(c=>checked(c.el)) || q.recheck || findButton(q.box,sheetSubmitPattern))) return 'changed';
+          q.choices.some(c=>checked(c.el)) || q.recheck)) return 'changed';
       if (q.fields) return fillBlank(q,payload,token);
       if (!Array.isArray(payload.indices) || !payload.indices.length ||
           (!q.multi && payload.indices.length!==1) ||
@@ -1982,10 +2100,8 @@
       if (!q.box.isConnected || !visible(q.box)) { submitted=payload.attempt; return 'auto'; }
       if (q.choices.some(({el},i)=>checked(el)!==payload.indices.includes(i))) return 'unselected';
       if (q.row!==undefined) {
-        const localSubmit=findButton(q.box,sheetSubmitPattern);
         filledRows.set(q.box,{key:signature(q),indices:payload.indices,token,weak:payload.weak,manual:payload.manual,
-          retryToken:payload.random && !q.recheck && !localSubmit?sessionToken:null});
-        if (localSubmit) {localSubmit.click();return 'submitted';}
+          retryToken:payload.random && !q.recheck?sessionToken:null});
         return 'filled';
       }
       const scope = q.box.closest('form,.ans-videoquiz,.video-quiz,[role="dialog"]') || q.box;
@@ -2046,6 +2162,8 @@
     };
     void boot();
     addEventListener('pageshow',boot);
+    addEventListener('online',tick);
+    addEventListener('offline',tick);
     setInterval(tick,1800);
   }
 })();

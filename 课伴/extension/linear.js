@@ -43,6 +43,11 @@ export function checkLinear(check,q) {
   if (q.multi || q.judge || !variables.length || !Array.isArray(opts) ||
       opts.length!==q.options.length || new Set(opts).size!==opts.length) return;
   if (check.goal==='except') {
+    // Never override the selected letter using a conflicting transcription.
+    if (q.options.some((label,i)=>{
+      const number=String(label).trim().replace(/^[A-L][.、．]\s*/i,'').replace('−','-');
+      return /^[+-]?\d+$/.test(number) && Number(number)!==opts[i];
+    })) return;
     // Exactly one row varies linearly. A full-rank minor is affine in a.
     // If it vanishes at an inconsistent value it cannot vanish elsewhere.
     if (n>m || variables.some(x=>Math.abs(terms.get(x))!==1) ||

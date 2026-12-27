@@ -65,6 +65,15 @@ test('选项诊断显示具体位置，过滤网页内容并兼容旧报告',()=
   assert.equal(layout.opened,0);
   assert.doesNotMatch(JSON.stringify(layout),/PRIVATE|page/);
 });
+test('仅有测验提示、已屏蔽题目、未核实子页面时诊断只能用摘要',()=>{
+  const base={frame:0,progress:{done:0,total:0},videos:[],readers:[]};
+  const state={status:'',counts:{}};
+  assert(!summarize([base],state).summaryOnly);
+  for (const flag of [{probe:{quizHint:true}},{probe:{children:[{role:'editor'}]}},{maskedPaper:true},
+    {unreadChild:true},{privateForm:true},{dirty:true},{isolated:true},{partial:true}]) {
+    assert.equal(summarize([{...base,...flag}],state).summaryOnly,true);
+  }
+});
 test('登录、隐藏页和截图期间标签页切换只留下文字过程',async()=>{
   const run={url:'https://course.chaoxing.com/study'};
   const frame={frame:0,documentId:'doc',videos:[{}]};
@@ -74,6 +83,10 @@ test('登录、隐藏页和截图期间标签页切换只留下文字过程',asy
     scripting:{executeScript:async()=>[{documentId:'doc',result:{visible:true,url:run.url}}]},
     tabs:{get:async()=>({active,windowId:1,url:run.url}),captureVisibleTab:async()=>{shots++;active=false;return 'data:image/jpeg;base64,TEST';}}
   };
+  for (const flag of [{unreadChild:true},{partial:true},{isolated:true}]) {
+    assert.match((await capture(7,run,[frame,flag],true)).note,/未核实/);
+  }
+  assert.equal(shots,0);
   assert.equal((await capture(7,run,[frame],true)).image,undefined);
   active=true;
   assert.equal((await capture(7,run,[{...frame,login:true}],true)).image,undefined);

@@ -4,11 +4,14 @@ header{background:var(--surface);border-bottom:1px solid var(--line)}
 .bar,.heading,.actions,nav,nav a,.local,.stat,.tools,.sports :is(h2,h3){display:flex;align-items:center;gap:10px}
 .bar{height:72px;gap:clamp(30px,5vw,70px)}
 .brand{font-size:22px;white-space:nowrap}
-nav{align-self:stretch;gap:clamp(22px,3vw,40px)}
-nav a{color:var(--muted);text-decoration:none;position:relative;gap:8px;padding:0 3px;align-self:stretch;font-weight:500}
+nav{align-self:stretch;display:grid;grid-template-columns:repeat(3,1fr);gap:0;position:relative}
+nav a{color:var(--muted);text-decoration:none;position:relative;gap:8px;padding:0 clamp(8px,1.45vw,22px);align-self:stretch;justify-content:center;white-space:nowrap;font-weight:500}
 nav a[aria-current],nav a:hover{color:var(--accent)}
 nav a[aria-current]{font-weight:650}
-nav a[aria-current]:after{content:"";position:absolute;background:var(--accent);height:3px;bottom:0;left:0;right:0;border-radius:4px 4px 0 0}
+nav:after{content:"";position:absolute;background:var(--accent);height:3px;bottom:0;left:0;width:calc(100% / 3);
+  border-radius:4px 4px 0 0;pointer-events:none;transition:transform .32s var(--settle)}
+nav:has([href="#knowledge"][aria-current]):after{transform:translateX(100%)}
+nav:has([href="#sports"][aria-current]):after{transform:translateX(200%)}
 .local{margin-left:auto;font-size:13px;color:var(--muted);gap:6px}
 .local .icon{width:16px;height:16px}
 main{padding-bottom:48px}
@@ -105,7 +108,6 @@ time{color:var(--muted);font-size:13px;flex:none;white-space:nowrap}
   .layout{gap:14px}
   body{--space:18px}
   .bar{gap:28px}
-  nav{gap:20px}
   .pageHead:after{width:38%}
 }
 @media (max-width:800px){
@@ -122,7 +124,7 @@ time{color:var(--muted);font-size:13px;flex:none;white-space:nowrap}
   .local{display:flex}
   .brand{font-size:19px}
   .brand img{width:29px;height:29px}
-  nav{order:3;width:100%;justify-content:space-between;gap:4px}
+  nav{order:3;width:100%}
   nav a{font-size:13px;gap:4px;min-height:47px;padding:0 1px}
   nav .icon{width:16px;height:16px}
   .intro{max-width:none}
@@ -147,3 +149,22 @@ time{color:var(--muted);font-size:13px;flex:none;white-space:nowrap}
   #totals label{font-size:13px}
   .pageHead:after{width:128px}
 }
+@keyframes unveil{from{opacity:.25;transform:translateX(-8px)}}
+@keyframes lakeLight{from{opacity:.35;transform:translateX(-6px)}}
+main>section:not([hidden]) .pageHead{animation:unveil var(--enter) var(--settle)}
+.pageHead:after{animation:lakeLight .85s var(--settle)}
+main>section:not([hidden])>.layout,#metrics,#solutions,#empty,#detail,.facts details[open] .factGrid{
+  animation:reveal var(--enter) ease-out}
+#metrics .card{animation:rise .34s var(--settle) backwards}
+#metrics .card:nth-child(2){animation-delay:35ms}
+#metrics .card:nth-child(3){animation-delay:70ms}
+#metrics .card:nth-child(4){animation-delay:105ms}
+#solutions progress{animation:fillBar .55s var(--settle)}
+#empty img{animation:rise .48s var(--settle)}
+#saved:not(:empty),#imported:not(:empty),#error:not(:empty){animation:rise var(--respond) var(--settle)}
+@media(prefers-reduced-motion:no-preference){
+  :root:not([data-still]) nav a:is(:hover,:focus-visible) .icon{transform:translateY(-2px)}
+  :root:not([data-still]) :is(#refresh,#refreshStats):is(:hover,:focus-visible) .icon{transform:rotate(45deg)}
+  :root:not([data-still]) :is(#refresh,#refreshStats):active .icon{transform:rotate(180deg)}
+}
+@media(forced-colors:active){nav a[aria-current]{text-decoration:underline}}
