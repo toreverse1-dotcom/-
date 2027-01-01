@@ -15,7 +15,7 @@ using Forms=System.Windows.Forms;
 using System.Threading;
 [assembly:AssemblyTitle("Codex 连接助手")]
 [assembly:AssemblyDescription("NoDrama 自动重连与连接检测")]
-[assembly:AssemblyVersion("2.1.0.0")]
+[assembly:AssemblyVersion("2.1.1.0")]
 
 partial class Assistant {
     Window w;
@@ -194,6 +194,12 @@ partial class Assistant {
                     if(auto.IsChecked==true&&streak>=2){auto.IsChecked=false;Launch(true);}
                 }else SetGuard("等待复测",rescue.Detail+"。至少 "+wait+" 秒后才会再次尝试。");
             }
+        }catch(UnsupportedClientException){
+            if(domestic||closed)return;
+            enabled=false;rescue.Stop=true;MarkGuard(false);
+            rescue.Controller.Dispose();
+            SetGuard("仅监测",rescue.Detail);
+            due=DateTime.Now.AddSeconds(40);
         }catch(Exception e){
             Store.Note("重连出错 "+e.GetType().Name);
             SetGuard("等待复测","重连未完成，两分钟后重试。");
@@ -201,7 +207,7 @@ partial class Assistant {
         }finally{
             repairing=false;Controls();
             if(!domestic&&!switching){
-                if(!enabled)Disable();
+                if(!enabled){if(rescue.Controller.Connected)Disable();}
                 else if(!rescue.Controller.Connected){guard.IsChecked=false;SetGuard("仅监测","控制进程已退出，请重新勾选自动重连。");}
             }
             if(quitting&&!switching)Quit();
@@ -257,6 +263,9 @@ partial class Assistant {
         enabled=true;MarkGuard(true);Controls();
         if(mode==3){domestic=true;enabled=false;ShowDomestic(true);}
         if(mode==4){domestic=true;enabled=false;ShowDomestic(false);}
+        if(!B("Domestic").ToolTip.ToString().StartsWith(domestic?"恢复自动重连":"停止检测") ||
+           !B("Restart").ToolTip.ToString().StartsWith(domestic?(disconnected?"NoDrama 已断开":"再次尝试断开"):"退出客户端"))
+            throw new Exception("Network action hint mismatch");
         var main=Get<Border>("Shell");main.Measure(new Size(584,Double.PositiveInfinity));main.Arrange(new Rect(0,0,584,main.DesiredSize.Height));main.UpdateLayout();
         var b=new RenderTargetBitmap((int)main.ActualWidth,(int)Math.Ceiling(main.ActualHeight),96,96,PixelFormats.Pbgra32);b.Render(main);
         var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(b));using(var fs=File.Create(name))png.Save(fs);

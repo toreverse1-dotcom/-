@@ -5,7 +5,7 @@ using System.IO;
 class FakeRescue:Rescue {
     public FakeRescue(){Ratings=new Pool();}
     internal int id=380,delayClose,closeCount,startCount,connected,down,probes,closeChecks,pauseAt=-1,rejectUntil;
-    internal bool mismatch=false,deny=false,net=true;
+    internal bool wrongBuild=false,mismatch=false,deny=false,net=true;
     internal string state="UP";
     internal List<int> Targets=new List<int>();
     internal List<string> Notes=new List<string>();
@@ -22,6 +22,7 @@ class FakeRescue:Rescue {
     }
     protected override string Dispatch(int op){
         Ops.Add(op);
+        if(wrongBuild)return "VERSION";
         if(op==4&&state=="UP"){down++;state="DOWN";return "STOPPING";}
         if(op==5){
             closeChecks++;
@@ -50,6 +51,13 @@ static class Faults {
     }
     internal static void Run(){
         var x=new FakeRescue();
+        x.rejectUntil=-1;
+        Check(x.Recover(Request.Resume)==Outcome.Recovered&&x.down==0&&x.startCount==0&&x.connected==0&&x.probes==2&&x.Ops.SequenceEqual(new[]{2}),"resume on an already connected VPN is read-only");
+        x=new FakeRescue{wrongBuild=true};
+        bool rejected=false;
+        try{x.Recover(Request.Resume);}catch(UnsupportedClientException){rejected=true;}
+        Check(rejected&&x.Stop&&x.Ops.SequenceEqual(new[]{2})&&x.probes==0,"stop on a controller version change without reconnecting");
+        x=new FakeRescue();
         Check(x.GoDomestic()&&x.Stop&&x.down==1&&x.state=="DOWN"&&x.connected==0,"local disconnect without reconnect");
         Check(x.Recover(Request.Automatic)==Outcome.Deferred&&x.startCount==0&&x.connected==0,"stay local");
         x.Stop=false;

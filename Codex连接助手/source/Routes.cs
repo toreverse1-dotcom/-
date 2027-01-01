@@ -34,11 +34,17 @@ static class Store {
 }
 class Profile {
     public int Id;public int[] Recent;
-    static string PathName(){
-        string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NoDramaVPN");
-        var files=Directory.EnumerateDirectories(dir,"NoDramaVPN.exe_Url_*").Select(x=>Path.Combine(x,"1.2.2.3","user.config")).Where(File.Exists).ToArray();
-        if(files.Length!=1)throw new InvalidOperationException("配置版本不匹配");
+    // Old versions leave their settings behind. A missing active profile must never select an older one.
+    internal static string FindProfile(string dir,string version){
+        if(!NoDramaControl.Known(version))throw new InvalidOperationException("未验证客户端版本");
+        var files=Directory.EnumerateDirectories(dir,"NoDramaVPN.exe_Url_*")
+            .Select(x=>Path.Combine(x,version,"user.config")).Where(File.Exists).Take(2).ToArray();
+        if(files.Length!=1)throw new InvalidOperationException("无法唯一确定当前版本的设置文件");
         return files[0];
+    }
+    internal static string PathName(){
+        var dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NoDramaVPN");
+        return FindProfile(dir,NoDramaControl.VerifiedVersion());
     }
     static Regex Field(string key){return new Regex("(<setting\\s+name=\""+key+"\"\\s+serializeAs=\"String\">\\s*<value>)([^<>]{1,140})(</value>)",RegexOptions.CultureInvariant);}
     static string Value(string src,string key){
@@ -76,7 +82,7 @@ class Profile {
             using(var f=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
                 var data=enc.GetBytes(dst);f.Write(data,0,data.Length);f.Flush(true);
             }
-            if(Process.GetProcessesByName("NoDramaVPN").Length!=0||!File.ReadAllBytes(path).SequenceEqual(bytes))throw new InvalidOperationException("客户端刚更新配置");
+            if(Process.GetProcessesByName("NoDramaVPN").Length!=0||!String.Equals(path,PathName(),StringComparison.OrdinalIgnoreCase)||!File.ReadAllBytes(path).SequenceEqual(bytes))throw new InvalidOperationException("客户端刚更新配置");
             File.Replace(tmp,path,null);
         }finally{if(File.Exists(tmp))File.Delete(tmp);}
     }

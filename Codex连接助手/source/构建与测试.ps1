@@ -18,6 +18,8 @@ $refs=@('WindowsBase','PresentationCore','PresentationFramework','UIAutomationCl
 $csc=Join-Path $fx 'csc.exe'
 & $csc /nologo /t:exe /platform:x64 /define:TEST /out:Tests.exe /codepage:65001 @refs Tests.cs Faults.cs Controller.cs Routes.cs Rescue.cs Monitor.cs
 if($LASTEXITCODE -ne 0){throw '测试编译失败'}
+.\Tests.exe --offline
+if($LASTEXITCODE -ne 0){throw '离线测试失败'}
 .\Tests.exe
 if($LASTEXITCODE -ne 0){throw '测试失败'}
 Get-Date -Format o

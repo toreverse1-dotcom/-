@@ -15,14 +15,43 @@ using E=System.Windows.Automation.AutomationElement;
 using System.Security.AccessControl;
 
 static class NoDramaControl {
-    const string ExpectedHash="BB564C17F5095A464715D71C50D5D3274280F0FB798A2E8906D3C68AF735C166";
+    // Keep version, approved executable and settings folder coupled. Never trust the version string alone.
+    static readonly System.Collections.Generic.Dictionary<string,string> Builds=
+        new System.Collections.Generic.Dictionary<string,string>(StringComparer.Ordinal) {
+            { "1.2.2.3", "BB564C17F5095A464715D71C50D5D3274280F0FB798A2E8906D3C68AF735C166" },
+            { "1.2.3.6", "C5D101B6BB5A9C02AA38256D275F23EE2DC449C91806368C8D261E1C67B23E0E" }
+        };
     static readonly string Dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),"NoDramaVPN");
     static readonly string FileName=Path.Combine(Dir,"NoDramaVPN.exe");
-    internal static bool Verified(){
+    internal static bool Known(string version){return !String.IsNullOrEmpty(version)&&Builds.ContainsKey(version);}
+    internal static bool Matches(string version,string digest){
+        return Known(version)&&String.Equals(Builds[version],digest,StringComparison.OrdinalIgnoreCase);
+    }
+    static string InstalledVersion(){
+        var v=FileVersionInfo.GetVersionInfo(FileName);
+        return new Version(v.FileMajorPart,v.FileMinorPart,v.FileBuildPart,v.FilePrivatePart).ToString();
+    }
+    internal static string VerifiedVersion(){
         try{
-            using(var h=SHA256.Create()) using(var f=File.OpenRead(FileName))
-                return BitConverter.ToString(h.ComputeHash(f)).Replace("-","")==ExpectedHash;
-        } catch {return false;}
+            using(var f=new FileStream(FileName,FileMode.Open,FileAccess.Read,FileShare.Read))
+            using(var h=SHA256.Create()){
+                var v=InstalledVersion();
+                if(!Known(v))return null;
+                return Matches(v,BitConverter.ToString(h.ComputeHash(f)).Replace("-",""))?v:null;
+            }
+        }catch(IOException){return null;}
+        catch(UnauthorizedAccessException){return null;}
+        catch(System.ComponentModel.Win32Exception){return null;}
+        catch(CryptographicException){return null;}
+    }
+    internal static bool Verified(){return VerifiedVersion()!=null;}
+    internal static string CompatibilityHint(){
+        try{
+            if(!File.Exists(FileName))return "未找到 NoDramaVPN，请检查客户端安装位置。";
+            string v=InstalledVersion();
+            if(Known(v))return "NoDrama "+v+" 文件未通过校验，请检查安装或重新安装官方客户端。";
+            return "暂不支持 NoDrama "+v+"。请先手动连接，再检查连接助手更新。";
+        }catch(Exception){return "无法验证 NoDrama。请检查安装位置或手动连接。";}
     }
     [DllImport("kernel32.dll",SetLastError=true)]static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint id);
     [DllImport("user32.dll")]static extern bool ShowWindowAsync(IntPtr hwnd,int mode);
@@ -87,8 +116,8 @@ static class NoDramaControl {
         return true;
     }
     static string Dispatch(string op){
-        if(op=="HELLO")return Verified()?"READY":"VERSION";
         if(!Verified())return "VERSION";
+        if(op=="HELLO")return "READY";
         using(Process p=Target()){
             if(p==null){
                 if(op=="OPEN"){

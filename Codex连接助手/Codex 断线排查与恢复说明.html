@@ -4,12 +4,12 @@
 *{box-sizing:border-box}body{margin:0;background:#edf2f4;color:#193542;font:16px/1.75 "Microsoft YaHei UI",sans-serif}main{width:min(890px,100%);margin:0 auto;padding:34px 42px 48px;background:white}h1{font-size:30px;margin:6px 0 16px;line-height:1.4}h2{font-size:20px;margin:25px 0 8px}p,ol{margin:7px 0}ol{padding-left:1.45em}li+li{margin-top:6px}a,b{color:#006960}header{border-bottom:2px solid #176b68;padding-bottom:17px}small,.fine,footer{color:#526a76;font-size:14px}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:15px}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #dfe7eb;vertical-align:top}th{font-weight:500;color:#446471;background:#eff5f6}td:first-child{white-space:nowrap}aside{background:#edf7f4;padding:12px 17px;border-left:4px solid #0a7969;margin:14px 0}footer{border-top:1px solid #d5e2e7;margin-top:20px;padding-top:12px}code{overflow-wrap:anywhere;font:14px/1.65 Consolas,monospace}@media(max-width:640px){main{padding:19px}h1{font-size:25px}td,th{padding:6px}td:first-child{white-space:normal}}@media print{main{padding:0}body{font-size:11pt}h2{margin-top:14px}a{color:inherit}}
 </style><main>
 <header>
-<small>Windows 版 2.1　 /　 2026 年 12 月 22 日</small>
+<small>Windows 版 2.1.1　 /　 2027 年 1 月 1 日</small>
 <h1>切换国内网络与恢复 VPN</h1>
 <p>打开桌面的 <b>Codex 连接助手</b>，或右键单击系统托盘中的助手图标。两个位置都能切换网络。关窗后助手会留在托盘。</p>
 </header>
 <aside><b>要使用国内网络，请先点“切回国内网络”。</b> 助手会记住这个选择，停止网页检测、换线与自动重启，再断开 NoDrama。即使在重连过程中也能切回。看到“VPN 已断开”后即可使用原来的网络。若显示“尚未确认”，请点“再次断开”或在 NoDrama 内手动断开。</aside>
-<p><b>恢复 VPN</b>　点击“恢复 VPN”，优先连接上次的节点，并重新启用自动重连。助手重启后仍会记住国内网络模式，只有恢复 VPN 时才需要重新授权。</p>
+<p><b>恢复 VPN</b>　点击“恢复 VPN”重新启用自动重连。若 NoDrama 已连接，助手会沿用当前线路，连续两次收到正常网页响应后显示恢复成功。若已断开，助手会优先连接上次的节点。重开助手后仍会保持国内网络模式，恢复时请按 Windows 提示授权。</p>
 <p><b>重启 NoDrama</b>　开启自动重连时可手动重启。确认后会先断开隧道，再退出并重新打开 NoDrama，尝试连接当前节点。其他应用的网络也会短暂中断。</p>
 <p><b>仅监测</b>　取消勾选“无人值守自动重连”会保留现有连接，只进行检测。若自动重连仍开启，直接从 NoDrama 断开或退出会被当成故障。</p>
 <h2>断线时会发生什么</h2>
@@ -24,7 +24,8 @@
 <p class="fine">当 NoDrama 仍在释放后台进程时，助手会等待并重试退出。未能确认退出时不会启动第二个实例，也不会把没有实际连过的候选记为失败。国内网络模式下，助手不会更改系统代理、DNS 或其他应用的网络设置。</p><h2>运行条件与授权</h2>
 <ol>
 <li>保持 Windows 已登录、电脑唤醒、助手正在运行。关机或注销后需重新打开助手。要使用自动重连，请按 Windows 提示为本次运行授权。未设置开机自启，也未修改 Windows 休眠或权限策略。</li>
-<li>当前适配 NoDramaVPN 1.2.2.3。恢复时会先调用客户端的断开按钮，确认隧道与配套进程已退出，才关闭客户端。如果它只缩到托盘，助手会结束已断开的客户端进程。随后只更新 NoDrama 已保存的节点编号，重启并调用连接按钮。系统授权仅用于指定版本的 NoDrama。</li>
+<li>支持已校验的 NoDramaVPN 1.2.3.6 和 1.2.2.3。换线时只使用对应版本的设置。若提示版本不支持，请先手动连接 NoDrama，再检查助手更新。若提示文件未通过校验，请检查客户端安装来源。</li>
+<li>需要切换节点时，助手会先调用客户端的断开按钮，确认隧道与配套进程已退出，才关闭客户端。如果它只缩到托盘，助手会结束已断开的客户端进程。随后只更新 NoDrama 已保存的节点编号，重启并调用连接按钮。系统授权仅用于指定版本的 NoDrama。</li>
 <li>保留 NoDrama 的“记住上次连接”选项。若客户端更新、需要登录、弹出确认窗口、无可用节点或系统无法访问交互桌面，自动控制可能暂停。点击“查看记录”查看最近结果。</li>
 <li>恢复网络后由 Codex 自己继续会话。助手不会重发消息或强制重启 Codex。若原任务已终止，需检查已完成的步骤再决定是否继续。</li>
 </ol>

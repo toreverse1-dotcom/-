@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 
+class UnsupportedClientException:InvalidOperationException {}
 enum Outcome { Pending,Recovered,Deferred,Failed,Cancelled }
 enum Request { Automatic,Resume,Restart }
 class Rescue {
@@ -35,7 +36,7 @@ class Rescue {
     string Ask(int cmd,bool domestic=false){
         CheckStop(domestic);
         var s=Dispatch(cmd);
-        if(s=="VERSION")throw new InvalidOperationException("NoDrama 已更新，暂停控制");
+        if(s=="VERSION")throw new UnsupportedClientException();
         if(s.StartsWith("ERR-"))throw new InvalidOperationException(s);
         return s;
     }
@@ -165,6 +166,10 @@ class Rescue {
         var p=Current();int original=p.Id;
         bool gaveUp=false;
         try{
+            if(request==Request.Resume&&Tunnel()&&Ask(2)=="UP"){
+                Note("NoDrama 已连接，沿用当前线路进行验证");
+                return Verify();
+            }
             if(request==Request.Automatic){
                 var choices=Ratings.Order(p).Take(2).ToArray();
                 Ratings.Reject(original);
@@ -182,6 +187,10 @@ class Rescue {
             var last=Attempt(original,original,request!=Request.Resume,request==Request.Resume);
             if(last==Outcome.Failed){gaveUp=true;Note("本轮未能确认恢复，将延时重试");}
             return last;
+        }catch(UnsupportedClientException){
+            Stop=true;
+            Note(NoDramaControl.CompatibilityHint());
+            throw;
         }catch(OperationCanceledException){Record("已取消剩余的自动重连步骤");return Outcome.Cancelled;}
         catch(Exception e){gaveUp=true;Note("恢复中断（"+e.GetType().Name+"），稍后再试");return Outcome.Failed;}
         finally{
